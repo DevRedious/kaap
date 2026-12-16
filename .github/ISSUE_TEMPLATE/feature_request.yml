@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a capability or product improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Architecture, privacy, and provider impact
+      description: Consider data ownership, permissions, sync, and platform constraints.

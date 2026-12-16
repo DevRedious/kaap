@@ -1,0 +1,13 @@
+[package]
+name = "kaap-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+mail-application = { path = "../../crates/mail-application" }
+
+[lints]
+workspace = true

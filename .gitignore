@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+# IDE/editor
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+# Local data and secrets
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.pem
+*.key
+secrets/

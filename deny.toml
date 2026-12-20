@@ -2,15 +2,28 @@
 version = 2
 yanked = "deny"
 ignore = [
-    # Transitive dependency of accesskit_unix -> atspi -> zbus_xml 4.0.0 (pins quick-xml ^0.30).
-    # Only used for local Linux D-Bus AT-SPI2 introspection, never on untrusted email/network XML.
-    # Revisit when upgrading to dioxus-native 0.8 / newer accesskit.
+    # RUSTSEC-2026-0194 (quick-xml < 0.41.0 quadratic duplicate-attribute check):
+    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus-lockstep 0.4.4 -> zbus_xml 4.0.0 -> quick-xml 0.30.0
+    # Raison : utilise uniquement pour l'introspection D-Bus AT-SPI2 locale sous Linux, jamais sur des
+    #   emails ou XML distants non fiables ; aucune mise a jour compatible sous blitz-shell 0.2.3
+    #   (corrige uniquement a partir de accesskit_unix/atspi plus recents dans blitz-shell 0.3).
+    # revoir au plus tard le 2027-03-01
     "RUSTSEC-2026-0194",
+    # RUSTSEC-2026-0195 (quick-xml < 0.41.0 unbounded xmlns allocation in NsReader):
+    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus-lockstep 0.4.4 -> zbus_xml 4.0.0 -> quick-xml 0.30.0
+    # Raison : utilise uniquement pour l'introspection D-Bus AT-SPI2 locale sous Linux, jamais sur des
+    #   emails ou XML distants non fiables ; aucune mise a jour compatible sous blitz-shell 0.2.3.
+    # revoir au plus tard le 2027-03-01
     "RUSTSEC-2026-0195",
 ]
 
 [licenses]
 version = 2
+# BSL-1.0 (OSI/FSF Free/Libre, permissive, tiree par clipboard-win/error-code via arboard) et
+# CC0-1.0 (domaine public, FSF Free/Libre, tiree par hexf-parse via naga/wgpu) sont compatibles
+# avec AGENTS.md (MIT/Apache-2.0 preferees, sans copyleft ni restriction incompatible).
 allow = [
     "MIT",
     "Apache-2.0",
@@ -20,24 +33,11 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    "BSL-1.0",
+    "CC0-1.0",
 ]
 confidence-threshold = 0.8
 private = { ignore = true }
-
-# Transitive Windows clipboard dependency of arboard -> blitz-shell -> dioxus-native
-[[licenses.exceptions]]
-allow = ["BSL-1.0"]
-crate = "clipboard-win"
-
-# Transitive dependency of clipboard-win -> arboard -> blitz-shell -> dioxus-native
-[[licenses.exceptions]]
-allow = ["BSL-1.0"]
-crate = "error-code"
-
-# Public-domain transitive dependency of naga -> wgpu -> anyrender_vello -> dioxus-native
-[[licenses.exceptions]]
-allow = ["CC0-1.0"]
-crate = "hexf-parse"
 
 # Transitive SQLCipher + SQLite + libtomcrypt source crate pulled by rusqlite bundled-sqlcipher-vendored-openssl
 [[licenses.exceptions]]

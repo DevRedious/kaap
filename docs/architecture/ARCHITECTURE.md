@@ -4,22 +4,26 @@ KAAP suit une architecture hexagonale (Ports et Adaptateurs). Le cœur applicati
 
 ## Vue d'ensemble des crates
 
-L'espace de travail Rust est découpé autour d'un noyau pur et de crates adaptateurs spécialisés :
+L'espace de travail Rust est découpé autour d'un noyau pur, d'un pipeline de rendu email isolé et de crates adaptateurs spécialisés :
 
 - `kaap-domain` : entités métier (`Account`, `Folder`, `Thread`, `Message`, `Attachment`, `Draft`), curseurs de synchronisation, file d'actions en attente et erreurs typées du domaine. Aucune dépendance I/O ou asynchrone lourde.
 - `kaap-app` : cas d'usage applicatifs (synchronisation, recherche, envoi, gestion des comptes, dépilement hors ligne) et définition des **ports** (traits Rust) vers l'extérieur.
-- `kaap-storage-sqlite` : adaptateur de persistance locale sur SQLite et FTS5.
-- `kaap-secrets-keyring` : adaptateur de stockage des mots de passe et jetons OAuth via le trousseau du système d'exploitation.
+- `kaap-render` : pipeline autonome de préparation et de rendu des emails (`mail-parser`, résolution `cid:` vers `data:`, assainissement DOM/CSS, normalisation Blitz, alias de polices, `LocalOnlyNetProvider`, construction `HtmlDocument::from_html`), sans dépendance à l'interface applicative `kaap-ui`.
+- `kaap-ui` : composants d'interface partagés en **Dioxus Native** (moteur Blitz, rendu Vello).
+- `kaap-storage-sqlite` : adaptateur de persistance locale sur SQLite, FTS5 et SQLCipher (`rusqlite`).
+- `kaap-secrets-keyring` : adaptateur de stockage des mots de passe, jetons OAuth et clé SQLCipher via le trousseau OS (`keyring`), complété en v0.2 par un coffre chiffré optionnel (`Argon2id` + `ChaCha20-Poly1305`).
 - `kaap-provider-imap` : adaptateur IMAP/IDLE et SMTP.
 - `kaap-provider-gmail` : adaptateur Gmail API (v0.2).
 - `kaap-provider-graph` : adaptateur Microsoft Graph (v0.3).
-- `kaap-notify` : adaptateur de notifications locales OS et client optionnel vers un relais sans contenu (v0.4+).
+- `kaap-notify` : adaptateur de notifications locales OS et client optionnel vers un relais sans contenu (v0.6).
 - `kaap-mcp` : adaptateur entrant exposant les cas d'usage permissionnés via MCP (v0.5).
-- `apps/desktop` et `apps/mobile` : points d'entrée binaires assemblant l'interface Slint, le runtime Tokio et les adaptateurs.
+- `apps/desktop` et `apps/mobile` : points d'entrée binaires assemblant `kaap-ui`, `kaap-render`, le runtime Tokio et les adaptateurs.
 
 ```mermaid
 flowchart TD
-    UI["apps/desktop & apps/mobile (Slint UI)"]
+    APPS["apps/desktop & apps/mobile"]
+    UI["kaap-ui (Dioxus Native / Blitz + Vello)"]
+    RENDER["kaap-render (Pipeline mail HTML sans UI)"]
     MCP["kaap-mcp (Adaptateur entrant v0.5)"]
 
     subgraph Core["Cœur applicatif"]
@@ -28,14 +32,17 @@ flowchart TD
         APP --> DOM
     end
 
-    SQL["kaap-storage-sqlite (SQLite + FTS5)"]
-    KEY["kaap-secrets-keyring (Trousseau OS)"]
+    SQL["kaap-storage-sqlite (SQLite + FTS5 + SQLCipher)"]
+    KEY["kaap-secrets-keyring (Trousseau OS / Coffre v0.2)"]
     IMAP["kaap-provider-imap (IMAP / SMTP)"]
     GMAIL["kaap-provider-gmail (Gmail API)"]
     GRAPH["kaap-provider-graph (MS Graph)"]
-    NOTIF["kaap-notify (Notifications OS & Relais)"]
+    NOTIF["kaap-notify (Notifications OS & Relais v0.6)"]
 
+    APPS --> UI
+    APPS --> RENDER
     UI --> APP
+    UI --> RENDER
     MCP --> APP
 
     APP --> SQL
@@ -68,8 +75,8 @@ sequenceDiagram
     participant P as MailProvider
     participant A as kaap-app
     participant S as SecretStore
-    participant D as MailStore (SQLite)
-    participant UI as Interface Slint
+    participant D as MailStore (SQLCipher)
+    participant UI as kaap-ui (Dioxus Native)
 
     A->>D: Lire le curseur de sync du compte
     A->>S: Récupérer le jeton ou mot de passe
@@ -85,7 +92,7 @@ Toute action utilisateur passe d'abord par une écriture locale durable afin que
 
 ```mermaid
 sequenceDiagram
-    participant UI as Interface Slint
+    participant UI as kaap-ui (Dioxus Native)
     participant A as kaap-app
     participant D as MailStore / Outbox
     participant P as MailProvider
@@ -106,18 +113,19 @@ sequenceDiagram
     end
 ```
 
-### 3. Recherche locale
+### 3. Lecture et recherche locale
 
-La recherche ne dépend pas du serveur distant par défaut : l'UI interroge `kaap-app`, qui traduit la requête en recherche structurée et plein texte sur `MailStore` (table virtuelle FTS5 avec filtres par compte, dossier, date et pièces jointes) et renvoie les résultats paginés.
+- **Lecture d'un message** : `kaap-ui` récupère les données brutes MIME ou les parties déjà extraites auprès de `kaap-app` et confie à `kaap-render` la préparation (extraction `mail-parser`, résolution `cid:`, assainissement, normalisation Blitz, table d'alias de polices) puis le rendu HTML dans Blitz avec `LocalOnlyNetProvider` actif par défaut.
+- **Recherche locale** : la recherche ne dépend pas du serveur distant par défaut. `kaap-ui` interroge `kaap-app`, qui traduit la requête en recherche structurée et plein texte sur `MailStore` (table virtuelle FTS5 chiffrée au repos via SQLCipher, avec filtres par compte, dossier, date et pièces jointes) et renvoie les résultats paginés.
 
 ## Modèle de threading et d'exécution Tokio
 
-L'interface graphique Slint possède sa propre boucle événementielle sur le thread principal. Aucune opération bloquante (réseau, chiffrement lourd, SQLite) ne doit s'exécuter sur ce thread.
+L'interface graphique Dioxus Native / Blitz s'exécute sur une boucle événementielle Winit sur le thread principal. Aucune opération bloquante (réseau, chiffrement lourd, SQLite) ne doit s'exécuter sur ce thread.
 
-- **Thread principal (UI)** : gère uniquement le rendu Slint, les saisies utilisateur et l'affichage des modèles de vue.
+- **Thread principal (UI)** : exécute le VirtualDOM Dioxus Native, la résolution de style/layout Blitz et le rendu Vello.
 - **Runtime Tokio multi-thread** : hébergé par le binaire d'application (`apps/desktop` ou `apps/mobile`), il exécute les tâches réseau (IMAP IDLE, clients HTTP/TLS, worker de la file sortante, rafraîchissement périodique).
-- **Opérations SQLite** : les appels synchrones à SQLite (comme via `rusqlite`) sont isolés sur un pool ou un thread dédié via `tokio::task::spawn_blocking` (ou un acteur SQLite dédié sur un canal borné) pour éviter de bloquer les threads workers de Tokio et sérialiser proprement les écritures.
-- **Pont UI <-> Cœur** : la communication est asynchrone et unidirectionnelle par messages typés. L'UI envoie des commandes sur un canal `tokio::sync::mpsc`; le cœur publie des événements ou des états projetés via un canal et déclenche un réveil non bloquant de la boucle UI (`slint::invoke_from_event_loop`).
+- **Opérations SQLite / SQLCipher** : les appels synchrones à `rusqlite` sont isolés sur un pool ou un thread dédié via `tokio::task::spawn_blocking` (ou un acteur SQLite dédié sur un canal borné) pour éviter de bloquer les threads workers de Tokio et sérialiser proprement les écritures.
+- **Pont UI <-> Cœur** : la communication est asynchrone par messages typés. L'UI envoie des commandes sur un canal `tokio::sync::mpsc` ; le cœur notifie les projections d'état vers les tâches/signaux Dioxus via des canaux bornés et un réveil Winit/Blitz (`BlitzShellProxy` / waker asynchrone) sans bloquer le thread principal.
 
 ## Gestion hors ligne et file d'actions en attente
 

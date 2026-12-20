@@ -7,12 +7,13 @@ Conformément aux règles du projet, toute décision structurante d'architecture
 | Numéro | Titre | Statut | Date |
 |---|---|---|---|
 | [0001](0001-rust-core-language.md) | Rust comme langage cœur | Accepté | 2026-12-20 |
-| [0002](0002-slint-ui-framework.md) | Slint comme interface utilisateur | Proposé | 2026-12-20 |
+| [0002](0002-dioxus-native-ui.md) | Dioxus Native (Blitz et Vello) comme interface utilisateur | Accepté | 2026-12-20 |
 | [0003](0003-tokio-async-runtime.md) | Tokio comme runtime asynchrone | Accepté | 2026-12-20 |
-| [0004](0004-sqlite-fts5-local-storage.md) | SQLite et FTS5 pour le stockage local | Proposé | 2026-12-20 |
+| [0004](0004-sqlite-fts5-local-storage.md) | SQLite, FTS5 et SQLCipher pour le stockage local | Accepté | 2026-12-20 |
 | [0005](0005-hexagonal-architecture-provider-adapters.md) | Architecture hexagonale et adaptateurs fournisseurs séparés | Accepté | 2026-12-20 |
-| [0006](0006-os-keyring-secret-storage.md) | Stockage des secrets dans le trousseau OS (crate `keyring`) | Proposé | 2026-12-20 |
+| [0006](0006-os-keyring-secret-storage.md) | Stockage des secrets dans le trousseau OS (crate `keyring`) | Accepté | 2026-12-20 |
 | [0007](0007-optional-notification-relay.md) | Relais de notifications optionnel sans stockage des corps de mails | Proposé | 2026-12-20 |
+| [0008](0008-html-mail-rendering-pipeline.md) | Pipeline de rendu des emails HTML (`kaap-render`) | Accepté | 2026-12-20 |
 
 ## Modèle MADR court
 

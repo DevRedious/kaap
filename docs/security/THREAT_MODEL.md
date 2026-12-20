@@ -6,46 +6,46 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 
 | Actif | Sensibilité | Emplacement cible |
 |---|---|---|
-| Mots de passe IMAP/SMTP et jetons OAuth 2.0 (access et refresh) | Critique | Trousseau du système d'exploitation |
-| Base locale des messages, brouillons et index FTS5 | Élevée | Disque local de l'appareil (chiffrement à trancher dans ADR-0004) |
+| Mots de passe IMAP/SMTP et jetons OAuth 2.0 (access et refresh) | Critique | Trousseau OS (`keyring`) ou coffre chiffré optionnel en v0.2 |
+| Base locale des messages, brouillons et index FTS5 | Élevée | Disque local chiffré par SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)) |
 | Pièces jointes téléchargées ou mises en cache | Élevée | Stockage applicatif local isolé |
-| Clés de chiffrement locales éventuelles | Critique | Trousseau OS / dérivation sécurisée |
+| Clé aléatoire de déverrouillage SQLCipher | Critique | Trousseau OS ([ADR-0006](../adr/0006-os-keyring-secret-storage.md)) |
 | Intégrité des actions sortantes (envoi, suppression, déplacement) | Élevée | File `pending_actions` et couche applicative |
-| Vie privée réseau (IP, horaires d'ouverture de mails) | Moyenne à élevée | Trafic réseau sortant |
+| Vie privée réseau (IP, horaires d'ouverture de mails) | Moyenne à élevée | Trafic réseau sortant contrôlé par `LocalOnlyNetProvider` |
 
 ## Menaces identifiées et mesures
 
-### 1. Vol de jetons et de mots de passe
+### 1. Vol de jetons, mots de passe et clé de base locale
 
-**Scénario** : exfiltration d'un refresh token OAuth ou d'un mot de passe applicatif via la lecture de la base SQLite, d'un fichier de configuration, des journaux applicatifs ou d'une capture d'écran de diagnostic.
+**Scénario** : exfiltration d'un refresh token OAuth, d'un mot de passe ou de la clé SQLCipher via la lecture de la base locale, d'un fichier de configuration, des journaux applicatifs ou d'une capture d'écran de diagnostic.
 
 **Mesures** :
-- Stockage exclusif des secrets dans le trousseau natif du système d'exploitation via `kaap-secrets-keyring` (voir [ADR-0006](../adr/0006-os-keyring-secret-storage.md)).
+- Stockage exclusif des secrets et de la clé SQLCipher dans le trousseau natif du système d'exploitation via `kaap-secrets-keyring` (voir [ADR-0006](../adr/0006-os-keyring-secret-storage.md)), avec obligation de Secret Service sous Linux en v0.1 et coffre local optionnel `Argon2id` + `ChaCha20-Poly1305` en v0.2.
 - Interdiction formelle d'écrire des jetons, mots de passe ou en-têtes `Authorization` dans SQLite, dans les fichiers de configuration en clair ou dans les logs.
 - Utilisation du flux OAuth 2.0 avec PKCE sur desktop et mobile, sans secret client embarqué lorsque le fournisseur le permet, et demande de scopes minimaux.
 - Révocation explicite des jetons côté fournisseur lors de la suppression d'un compte quand l'API le supporte.
 
-### 2. HTML malveillant et pièces jointes piégées
+### 2. HTML malveillant, CSS dangereux et pièces jointes piégées
 
-**Scénario** : un email reçu contient du HTML ou une pièce jointe visant à exécuter du code (XSS dans une vue web), détourner la mise en page (UI redressing), déclencher des requêtes réseau involontaires ou exploiter le parseur MIME.
+**Scénario** : un email reçu contient du HTML, du CSS ou une pièce jointe visant à exécuter du JavaScript, soumettre un formulaire, charger une ressource externe ou exploiter un parseur.
 
 **Mesures** :
 - Considérer tout contenu d'email et toute pièce jointe comme une entrée hostile et non fiable.
-- Aucune exécution de JavaScript, aucun chargement de `<script>`, `<iframe>`, `<object>`, `<embed>` ou formulaire HTML actif.
-- Assainissement strict du HTML par liste blanche de balises et d'attributs sûrs avant rendu, avec possibilité de basculer instantanément en affichage texte brut.
-- Si un moteur de rendu HTML isolé ou une WebView est utilisé après évaluation de Slint (ADR-0002), application d'une Content Security Policy stricte bloquant tout script et toute requête externe par défaut.
-- Validation défensive des parseurs MIME et limites de taille/profondeur pour éviter les dénis de service par bombes de décompression ou récursion.
+- Exclusion complète de tout moteur JavaScript (le crate `blitz-vibey-script` n'est pas compilé ni activé dans KAAP).
+- Assainissement strict dans `kaap-render` ([ADR-0008](../adr/0008-html-mail-rendering-pipeline.md)) : `ammonia` pour le DOM et `style="..."` (`filter_style_properties`), complété par un filtrage dédié du contenu `<style>` supprimant `@import` et toute `url(...)` distante. Suppression des balises `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>` et des gestionnaires `on*`.
+- Utilisation exclusive de `HtmlDocument::from_html` (jamais `from_markup`) et possibilité de basculer instantanément vers la vue texte brut.
+- Validation défensive des parseurs MIME (`mail-parser`) et limites de taille/profondeur.
 - Ouverture des pièces jointes uniquement sur action explicite, dans un répertoire temporaire non exécutable, avec alerte sur les extensions à risque.
 
-### 3. Pixels de suivi et fuites de métadonnées réseau
+### 3. Pixels de suivi, polices web et liens trompeurs
 
-**Scénario** : à la simple ouverture d'un message, une image distante de 1x1 pixel, une feuille de style externe ou un préchargement DNS révèle au serveur de l'expéditeur l'adresse IP, l'heure de lecture et l'environnement client de l'utilisateur.
+**Scénario** : à la simple ouverture d'un message, une image distante de 1x1 pixel, une feuille de style externe, une police web (`@font-face`) ou un préchargement révèle au serveur tiers l'adresse IP, l'heure de lecture et l'environnement client ; ou un lien masque une destination frauduleuse sous un texte rassurant ou des caractères homographes.
 
 **Mesures** :
-- Blocage par défaut de toute ressource distante (images, CSS, polices, médias, préchargement) lors de l'affichage d'un message.
-- Chargement des images distantes uniquement après consentement explicite de l'utilisateur (ponctuel sur le message ou mémorisé pour un expéditeur donné).
+- Blocage par défaut de toute requête réseau (`http://`, `https://`, `file://`) par `LocalOnlyNetProvider` dans `kaap-render` : images distantes, CSS externes, polices web et pixels de suivi sont bloqués avant toute sortie réseau. Seules les `data:` URI (issues des pièces `cid:` résolues localement) sont servies.
+- Chaque image bloquée conserve ses dimensions et affiche un cadre neutre avec son texte `alt`, accompagné d'un bandeau indiquant le nombre d'éléments bloqués et proposant l'action explicite « Afficher » (ponctuelle ou par expéditeur approuvé).
 - Désactivation de tout préchargement automatique de liens.
-- Avertissement visible avant ouverture d'un lien lorsque le texte affiché diverge de l'URL cible réelle ou utilise des caractères homographes (punycode).
+- Ouverture des liens uniquement dans le navigateur système après affichage explicite de l'URL cible réelle et alerte en cas de divergence texte/cible ou d'URL homographe (punycode).
 
 ### 4. Accès abusif ou détourné via le serveur MCP (v0.5)
 
@@ -64,5 +64,5 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 
 **Mesures** :
 - Connexions chiffrées obligatoires (TLS 1.2/1.3 avec validation stricte des certificats système, pas de contournement ni de rétrogradation en clair non autorisée).
-- Stratégie de chiffrement au repos de la base locale à arrêter avant la v0.1 complète (voir [ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)).
+- Chiffrement complet au repos de la base SQLite et de l'index FTS5 via **SQLCipher** ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)).
 - Isolation des fichiers applicatifs dans les répertoires standard XDG / système avec permissions restrictives.

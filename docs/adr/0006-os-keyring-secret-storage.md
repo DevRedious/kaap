@@ -1,37 +1,34 @@
 # 0006 : Stockage des secrets dans le trousseau OS (crate `keyring`)
 
-- **Statut** : Proposé
+- **Statut** : Accepté
 - **Date** : 2026-12-20
 
 ## Contexte et problème
 
-KAAP manipule des secrets critiques : mots de passe IMAP/SMTP, refresh tokens et access tokens OAuth 2.0, et potentiellement une clé de chiffrement de la base locale. Stocker ces secrets en clair dans un fichier de configuration ou dans la base SQLite exposerait tous les comptes en cas de lecture d'un fichier applicatif ou d'une sauvegarde.
+KAAP manipule des secrets critiques : mots de passe IMAP/SMTP, refresh tokens et access tokens OAuth 2.0, ainsi que la clé de chiffrement de la base SQLCipher locale ([ADR-0004](0004-sqlite-fts5-local-storage.md)). Stocker ces secrets en clair dans un fichier de configuration ou dans la base exposerait l'ensemble des comptes.
 
 ## Décision retenue
 
-Déléguer la conservation des secrets au trousseau natif du système d'exploitation derrière le port `SecretStore` via l'écosystème **`keyring`** (`keyring` / `keyring-core` et ses backends natifs : Secret Service / KWallet sous Linux, Keychain sous macOS et iOS, Credential Manager sous Windows, Android Keystore sous Android).
+Déléguer la conservation des secrets au trousseau natif du système d'exploitation derrière le port `SecretStore` via l'écosystème **`keyring`** (`keyring-core` et backends natifs : Secret Service sous Linux, Keychain sous macOS et iOS, Credential Manager sous Windows, Android Keystore sous Android) :
+
+- **En v0.1 (desktop Linux)** : un service compatible `org.freedesktop.secrets` (Secret Service, ex. GNOME Keyring ou KWallet) est obligatoire. S'il est absent ou verrouillé, KAAP refuse l'enregistrement des secrets et affiche un message d'erreur explicite guidant l'utilisateur.
+- **En v0.2** : ajout d'un coffre chiffré local optionnel, à activer explicitement par l'utilisateur pour les environnements Linux dépourvus de Secret Service, protégé par un mot de passe maître (`Argon2id` + `ChaCha20-Poly1305`).
 
 ## Alternatives envisagées
 
-### Coffre chiffré géré par l'application (mot de passe maître)
-- **Avantages** : comportement uniforme sur toutes les plateformes, fonctionne sur un système Linux minimal sans daemon Secret Service.
-- **Inconvénients** : impose à l'utilisateur de saisir un mot de passe maître à chaque ouverture ou empêche la synchronisation en arrière-plan ; l'application doit gérer elle-même dérivation de clé (Argon2), format de coffre et rotation, avec un risque d'erreur cryptographique.
+### Coffre chiffré obligatoire dès la v0.1 (rejetée)
+- **Avantages** : fonctionne immédiatement sur les installations Linux minimales sans Secret Service.
+- **Inconvénients** : impose la saisie d'un mot de passe maître à chaque lancement même sur un poste KDE/GNOME déjà déverrouillé et retarde le MVP v0.1.
 
-### Stockage direct dans SQLite (chiffré ou non)
-- **Avantages** : simplicité d'implémentation, sauvegarde tout-en-un.
-- **Inconvénients** : en clair, c'est inacceptable ; même chiffré via SQLCipher, il faudrait toujours stocker ou saisir la clé de la base quelque part, déplaçant le problème sans l'isoler au niveau OS.
+### Stockage direct dans SQLite (rejetée)
+- **Avantages** : sauvegarde dans un seul fichier.
+- **Inconvénients** : même avec SQLCipher, la clé de la base doit rester isolée hors du fichier de base lui-même.
 
-### Fichier de configuration ou variables d'environnement
-- **Avantages** : trivial en CLI.
-- **Inconvénients** : inadapté à une application graphique multi-comptes grand public et dangereux face au vol de fichiers locaux ou aux sauvegardes non chiffrées.
+### Fichier de configuration ou variables d'environnement (rejetée)
+- **Avantages** : simple pour des scripts CLI.
+- **Inconvénients** : inadapté et vulnérable à la lecture accidentelle ou aux sauvegardes non chiffrées.
 
 ## Conséquences
 
-- Les jetons et mots de passe bénéficient du verrouillage de session et des mécanismes matériels ou système de chaque OS (Keychain, Keystore, TPM/Credential Manager).
-- Sous Linux, dépendance à la présence d'un service compatible `org.freedesktop.secrets` (GNOME Keyring, KWallet ou KeePassXC activé) ou choix d'un backend de repli documenté.
-
-## Critères de validation
-
-1. **Linux KDE Wayland** : vérifier la fiabilité de `keyring` avec KWallet et Secret Service (taille maximale des jetons OAuth JSON, comportement si le portefeuille est verrouillé).
-2. **Mobile** : valider l'intégration effective de `android-native-keyring-store` (Android Keystore) et `apple-native-keyring-store` (iOS Keychain) avec les contraintes de sandbox et de réveil en arrière-plan.
-3. **Cas limites Linux sans daemon** : définir la conduite à tenir claire (refus explicite ou coffre chiffré de repli optionnel) si aucun daemon Secret Service n'est disponible.
+- Les jetons OAuth, mots de passe et la clé SQLCipher bénéficient de l'isolation du trousseau OS sur les postes desktop standards dès la v0.1.
+- La v0.2 débloque l'usage sur les configurations Linux sans daemon Secret Service sans affaiblir le comportement par défaut sécurisé.

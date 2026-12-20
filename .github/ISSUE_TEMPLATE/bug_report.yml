@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a reproducible defect in KAAP.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. Do not paste real emails, personal data, credentials, OAuth tokens, or mailbox fixtures.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: Clear summary of what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (OS, Display Server, Commit/Version)
+      placeholder: "Linux (Fedora 43 / KDE Wayland), commit ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Sanitized)
+      description: Optional terminal output or error messages with any personal data removed.
+      render: text

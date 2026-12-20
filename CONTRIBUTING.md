@@ -1,6 +1,10 @@
 # Contributing to KAAP
 
-KAAP is built as a Rust Cargo workspace following hexagonal architecture. Read [README.md](README.md), [AGENTS.md](AGENTS.md), and the documents under `docs/` before proposing changes or adding dependencies.
+## External contributions
+
+External pull requests are not accepted for now, in order to preserve the ability to offer dual licensing (GPL-3.0-only and commercial licensing). Bug reports and feature feedback via GitHub Issues are welcome. Any unsolicited pull request will be closed without review.
+
+KAAP is built as a Rust Cargo workspace following hexagonal architecture. Read [README.md](README.md), [AGENTS.md](AGENTS.md), and the documents under `docs/` for project structure and engineering guidelines.
 
 ## Engineering Rules
 
@@ -61,4 +65,4 @@ cargo run -p xtask -- check-arch
 
 ## Licensing
 
-No open-source or commercial license has been selected yet. All rights are reserved until a license file is explicitly added to the repository.
+KAAP is licensed under `GPL-3.0-only` (see [LICENSE](LICENSE)). Commercial licensing is available from the author. Third-party software and embedded font notices are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

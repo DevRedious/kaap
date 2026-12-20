@@ -37,6 +37,8 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.8
+# Workspace crates carry GPL-3.0-only with publish = false; ignore private workspace crates
+# so third-party dependencies remain restricted to the allow list above.
 private = { ignore = true }
 
 # Transitive SQLCipher + SQLite + libtomcrypt source crate pulled by rusqlite bundled-sqlcipher-vendored-openssl

@@ -52,7 +52,9 @@ The first milestone is architectural foundation and build validation. Provider i
 
 ## License
 
-No license has been selected yet. All rights are reserved by default. Do not copy, redistribute, or commercially reuse this repository without permission until a license is explicitly added.
+KAAP is licensed under GPL-3.0-only. Commercial licensing is available from the author.
+
+The embedded fallback fonts Arimo, Tinos, and Cousine in `assets/fonts/` are licensed under Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Contributing
 

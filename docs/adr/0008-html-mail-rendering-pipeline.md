@@ -9,7 +9,7 @@ Les emails HTML reçus sont des documents non fiables, souvent générés avec d
 
 ## Décision retenue
 
-Tout email passe par le pipeline séquentiel suivant dans `kaap-render`, sans dépendance directe au shell applicatif :
+Tout email passe par le pipeline séquentiel suivant dans `kaap-render`, sans dépendance directe à l'interface `kaap-ui` :
 
 1. **Extraction MIME (`mail-parser`)** : récupération de la partie `text/html`, ou conversion sûre de `text/plain` en HTML minimal.
 2. **Résolution `cid:`** : remplacement des références `cid:` des pièces inline par des `data:` URI.
@@ -17,11 +17,11 @@ Tout email passe par le pipeline séquentiel suivant dans `kaap-render`, sans d�
 4. **Normalisation Blitz** : réécriture ciblée des motifs CSS/HTML qui cassent sous Blitz.
 5. **Construction DOM** : appel exclusif à `HtmlDocument::from_html` (jamais `HtmlDocument::from_markup`, qui classe à tort les `DOCTYPE XHTML 1.0` en XML via `xml5ever`).
 
-### Assainissement (`ammonia` + filtrage CSS dédié)
+### Assainissement (`ammonia` + `cssparser`)
 
 - Aucun JavaScript (`<script>`, gestionnaires `on*`, URL `javascript:`/`data:text/html`) et aucun formulaire actif (`<form>`, `<input>` soumis à l'extérieur, `<iframe>`, `<object>`, `<embed>`).
-- **Choix technique pour `<style>` et `style="..."`** : la crate `ammonia` (`4.2.6`, `MIT OR Apache-2.0`) sait conserver l'attribut `style` et filtrer ses propriétés CSS par liste blanche via `filter_style_properties`. En revanche, `ammonia` place par défaut `"style"` dans `clean_content_tags` et ne fournit aucun assainisseur pour le contenu CSS d'une balise `<style>` (retirer `"style"` de `clean_content_tags` exposerait à `@import url(...)` ou des fuites par sélecteurs).
-- **Solution retenue** : utiliser `ammonia` pour le nettoyage structurel DOM et les attributs `style="..."` (avec `filter_style_properties`), couplé à une extraction et un filtrage dédié du contenu des balises `<style>` via un parseur CSS (`cssparser` ou `lightningcss`) qui supprime `@import`, neutralise toute `url(...)` hors `data:image/` quand le réseau est bloqué et ne conserve que les règles sûres (`@media`, sélecteurs de classe/type, propriétés autorisées).
+- **Choix technique pour `<style>` et `style="..."`** : la crate `ammonia` (`4.2.6`, `MIT OR Apache-2.0`) sait conserver l'attribut `style` et filtrer ses propriétés CSS par liste blanche via `filter_style_properties`. En revanche, `ammonia` place par défaut `"style"` dans `clean_content_tags` et ne fournit aucun assainisseur pour le contenu CSS d'une balise `<style>`.
+- **Solution retenue** : utiliser `ammonia` pour le nettoyage structurel DOM et les attributs `style="..."` (avec `filter_style_properties`), couplé à une extraction et un filtrage dédié du contenu des balises `<style>` via **`cssparser`** (déjà présent dans le graphe de dépendances de Stylo, licence `MPL-2.0`) qui supprime `@import`, neutralise toute `url(...)` hors `data:image/` quand le réseau est bloqué et supprime `mix-blend-mode` / `@supports (mix-blend-mode: ...)`.
 
 ### Contrôle réseau, images bloquées et liens
 
@@ -29,15 +29,13 @@ Tout email passe par le pipeline séquentiel suivant dans `kaap-render`, sans d�
 - **Images bloquées** : chaque `<img>` bloquée conserve ses dimensions déclarées (`width`/`height` ou ratio réservé) et affiche un cadre neutre contenant son texte `alt`. Un bandeau au-dessus du message indique le nombre d'éléments distants bloqués avec une action explicite « Afficher ».
 - **Liens** : aucun lien n'est préchargé ni suivi dans l'application ; le clic affiche l'URL cible réelle (avec détection des liens trompeurs ou homographes) avant ouverture dans le navigateur système.
 
-### Alias de polices dans `kaap-render`
+### Polices de repli embarquées (`Arimo`, `Tinos`, `Cousine`)
 
-`fontique` (`0.14.0`) interrompt sa résolution de police `fontconfig` dès que le nom substitué diffère du nom demandé, ce qui remplace `Arial`/`Helvetica` par `Noto Sans` au lieu de `Liberation Sans` et décale les retours à la ligne face à Firefox. Les polices web étant bloquées par défaut, `kaap-render` injecte une table d'alias via une feuille de style utilisateur (`UserAgentStylesheet`) ou réécriture CSS :
+`fontique` (`0.14.0` / `0.6.x`) interrompt sa résolution de police `fontconfig` dès que le nom substitué diffère du nom demandé, ce qui remplace `Arial`/`Helvetica` par `Noto Sans` et décale les retours à la ligne face à Firefox. Les polices web étant bloquées par défaut, `kaap-render` embarque les polices **Arimo**, **Tinos** et **Cousine** (licence **`Apache-2.0`**) dans `assets/fonts/` et les enregistre directement auprès du `FontContext` (`parley` / `fontique`) de Blitz **sans passer par `fontconfig`**, complétées par une feuille de style utilisateur (`UserAgentStylesheet`) :
 
-- `Arial`, `Helvetica` -> `Liberation Sans`, `Arimo`, `sans-serif`
-- `Times`, `Times New Roman`, `Georgia` -> `Liberation Serif`, `Tinos`, `serif`
-- `Courier`, `Courier New` -> `Liberation Mono`, `Cousine`, `monospace`
-
-En cas d'embarquement de polices de repli dans l'installeur (plateformes dépourvues de polices métriques équivalentes), la famille Crosextra (`Arimo`, `Tinos`, `Cousine`, licence `Apache-2.0`) est préférée à `Liberation` (`SIL Open Font License 1.1`), conformément à la préférence de licence du projet.
+- `Arial`, `Helvetica` -> `Arimo`
+- `Times`, `Times New Roman`, `Georgia` -> `Tinos`
+- `Courier`, `Courier New` -> `Cousine`
 
 ### Règles du normaliseur (par priorité) et cas de non-régression
 
@@ -53,9 +51,7 @@ Chaque règle est couverte par un test unitaire de non-régression sur un fragme
    - *`border-collapse: collapse` avec bordures mixtes sur `<td>`* : **bug Blitz confirmé** ([blitz#386](https://github.com/DioxusLabs/blitz/issues/386), [taffy#467](https://github.com/DioxusLabs/taffy/issues/467)), qui applique les bordures de la première cellule à toute la table ; contournement partiel dans le normaliseur (`border-collapse: separate; border-spacing: 0` lorsque les bordures diffèrent) et suivi amont.
    - *`table width="100%"` dans une cellule et séparateur 3 colonnes (`32px | auto | 32px`)* : si aucune ligne du même tableau ne fixe la colonne centrale à `100%`, CSS Grid comprime le filet au centre ; **corrigé dans le normaliseur** (ajout de `width: 100%` sur la cellule centrale d'une ligne séparatrice) **et lié à `taffy#467`**.
    - *`<td>` `border-top` sans `border-collapse`* : rendu correctement par Blitz ; aucune réécriture requise.
-   - *Tests minimaux* : un fragment HTML dédié par cas ci-dessus vérifiant l'attribut/CSS normalisé (propagation `<tr> -> <td>`, `width: 100%` sur séparateur 3 colonnes, `separate` sur bordures hétérogènes).
 4. **`mix-blend-mode`** : suppression de `mix-blend-mode` et neutralisation des règles `@supports (mix-blend-mode: ...)` pour préserver la visibilité des logos de repli.
-   - *Test minimal* : `<style>@supports (mix-blend-mode: difference){.a{display:block}.b{display:none}}</style><img class="a" style="mix-blend-mode:difference;display:none"><img class="b">`.
 
 ## Alternatives envisagées
 
@@ -66,4 +62,5 @@ Chaque règle est couverte par un test unitaire de non-régression sur un fragme
 ## Conséquences
 
 - Les règles d'assainissement et de normalisation vivent exclusivement dans `kaap-render`, testables unitairement sans interface graphique.
+- Le rendu des polices de repli devient indépendant de `fontconfig` sous Linux tout en respectant une licence `Apache-2.0`.
 - Toute montée de version de Blitz s'accompagne d'une vérification visuelle sur le corpus de test pour retirer les règles du normaliseur devenues inutiles dès que Taffy/Blitz corrigent les bugs amont.

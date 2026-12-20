@@ -1,0 +1,13 @@
+[package]
+name = "kaap-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kaap-domain = { workspace = true }
+kaap-provider = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,55 @@
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # Transitive dependency of accesskit_unix -> atspi -> zbus_xml 4.0.0 (pins quick-xml ^0.30).
+    # Only used for local Linux D-Bus AT-SPI2 introspection, never on untrusted email/network XML.
+    # Revisit when upgrading to dioxus-native 0.8 / newer accesskit.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.8
+private = { ignore = true }
+
+# Transitive Windows clipboard dependency of arboard -> blitz-shell -> dioxus-native
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "clipboard-win"
+
+# Transitive dependency of clipboard-win -> arboard -> blitz-shell -> dioxus-native
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "error-code"
+
+# Public-domain transitive dependency of naga -> wgpu -> anyrender_vello -> dioxus-native
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "hexf-parse"
+
+# Transitive SQLCipher + SQLite + libtomcrypt source crate pulled by rusqlite bundled-sqlcipher-vendored-openssl
+[[licenses.exceptions]]
+allow = ["MIT", "BSD-3-Clause", "blessing", "WTFPL"]
+crate = "sqlcipher-src"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

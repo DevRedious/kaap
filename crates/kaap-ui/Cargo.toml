@@ -1,0 +1,12 @@
+[package]
+name = "kaap-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dioxus = { workspace = true }
+kaap-render = { workspace = true }
+
+[lints]
+workspace = true

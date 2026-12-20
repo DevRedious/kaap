@@ -1,0 +1,17 @@
+[package]
+name = "kaap-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kaap-core = { workspace = true }
+kaap-domain = { workspace = true }
+kaap-provider = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

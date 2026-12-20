@@ -1,25 +1,57 @@
 # Contributing to KAAP
 
-KAAP is currently in its framing and architectural foundation phase. Read [README.md](README.md), [AGENTS.md](AGENTS.md), and the documents under `docs/` before proposing changes or adding dependencies.
+KAAP is built as a Rust Cargo workspace following hexagonal architecture. Read [README.md](README.md), [AGENTS.md](AGENTS.md), and the documents under `docs/` before proposing changes or adding dependencies.
 
 ## Engineering Rules
 
 - Keep source code, file names, identifiers, and Conventional Commit messages in English.
 - Write all documentation under `docs/` in French, without em-dashes.
-- Respect hexagonal boundaries: keep `kaap-domain` free of UI, SQLite, and provider-specific types.
+- Respect hexagonal boundaries enforced by `cargo run -p xtask -- check-arch`:
+  - `kaap-domain` must stay pure (no I/O, async runtime, database, keyring, or UI crates).
+  - `kaap-render` must not depend on `kaap-ui`, `dioxus`, `dioxus-native`, or `blitz-shell`.
 - Never commit real emails, mailbox fixtures with personal data, credentials, tokens, or simulated network functionality.
 - Never use `.unwrap()` or `.expect()` outside tests. Use `thiserror` in library crates and `anyhow` only in binary entry points.
 - Record every architectural decision as an ADR under `docs/adr/`.
 - Verify the latest stable version and license (`MIT` or `Apache-2.0` preferred) before proposing any new crate dependency.
 
-## Local Checks
+## System Dependencies (Linux)
 
-Before every commit or pull request (once the Cargo workspace is initialized), run:
+Dioxus Native (Blitz / Winit / WGPU), `rusqlite` (`bundled-sqlcipher-vendored-openssl`), and `fontconfig` require native development libraries on Linux:
+
+### Fedora / Nobara (`dnf`)
 
 ```bash
-cargo fmt --check
+sudo dnf install -y \
+  pkg-config perl make cmake \
+  wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
+  libX11-devel libXcursor-devel libXi-devel libXrandr-devel \
+  mesa-libGL-devel mesa-libEGL-devel vulkan-loader-devel \
+  dbus-devel fontconfig-devel
+```
+
+### Ubuntu / Debian (`apt`)
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  pkg-config perl make cmake \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+  libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev \
+  libdbus-1-dev libfontconfig1-dev
+```
+
+Install `cargo-deny` (`cargo install cargo-deny --locked`) and optionally `just` for running workspace checks locally.
+
+## Local Checks
+
+Before every commit or pull request, run (or via `just fmt lint test deny check-arch`):
+
+```bash
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo deny check
+cargo run -p xtask -- check-arch
 ```
 
 ## Git Workflow

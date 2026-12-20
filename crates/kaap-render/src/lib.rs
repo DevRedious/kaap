@@ -1,0 +1,850 @@
+//! Safe HTML email preparation and Blitz rendering pipeline for KAAP.
+//!
+//! Role:
+//! Implements the email rendering pipeline:
+//! `mail-parser` -> `cid:` to `data:` resolution -> DOM and `cssparser`
+//! sanitization -> Blitz normalization -> embedded fallback font registration
+//! (`Arimo`, `Tinos`, `Cousine` in `Apache-2.0`) -> `HtmlDocument::from_html`.
+//! Blocks all remote network requests by default via [`LocalOnlyNetProvider`].
+//!
+//! Allowed dependencies:
+//! `kaap-domain`, `mail-parser`, `ammonia`, `cssparser`, `base64`, `data-url`,
+//! `blitz-dom`, `blitz-html`, `blitz-traits`, `parley`, `thiserror`, `tracing`.
+//!
+//! Forbidden imports:
+//! Must never import any application UI crate (`kaap-ui`, `dioxus`,
+//! `dioxus-native`, `blitz-shell`), storage (`kaap-store`, `rusqlite`),
+//! or secret store (`kaap-secrets`, `keyring`).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ammonia::Builder as AmmoniaBuilder;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use blitz_dom::DocumentConfig;
+use blitz_dom::net::Resource;
+use blitz_html::HtmlDocument;
+use blitz_traits::net::{Bytes, NetCallback, NetHandler, NetProvider, Request, SharedCallback};
+use cssparser::{Parser, ParserInput, Token};
+use kaap_domain::MessageId;
+use mail_parser::{Message, MessageParser, PartKind};
+use parley::FontContext;
+use thiserror::Error;
+use tracing::debug;
+
+/// Embedded Apache-2.0 metric-compatible fallback fonts (`Arimo`, `Tinos`, `Cousine`).
+const ARIMO_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Arimo[wght].ttf");
+const ARIMO_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Arimo-Italic[wght].ttf");
+const TINOS_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Tinos-Regular.ttf");
+const TINOS_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Tinos-Bold.ttf");
+const TINOS_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Tinos-Italic.ttf");
+const TINOS_BOLD_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Tinos-BoldItalic.ttf");
+const COUSINE_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Cousine-Regular.ttf");
+const COUSINE_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Cousine-Bold.ttf");
+const COUSINE_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Cousine-Italic.ttf");
+const COUSINE_BOLD_ITALIC_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/Cousine-BoldItalic.ttf");
+
+/// Errors produced while parsing, sanitizing, or preparing an email for rendering.
+#[derive(Debug, Error)]
+pub enum RenderError {
+    /// Raw MIME payload could not be parsed by `mail-parser`.
+    #[error("failed to parse MIME message")]
+    InvalidMimeMessage,
+}
+
+/// Result of preparing a raw MIME email for safe display in Blitz.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedMail {
+    /// Domain identifier associated with this rendered mail when stored.
+    pub message_id: Option<MessageId>,
+    /// Normalized, sanitized HTML ready for `HtmlDocument::from_html`.
+    pub html: String,
+    /// Whether the original message provided a `text/html` body part.
+    pub had_html_body: bool,
+}
+
+/// [`NetProvider`] that allows only `data:` URIs and blocks every remote request.
+pub struct LocalOnlyNetProvider {
+    blocked_count: AtomicUsize,
+    resource_callback: Option<SharedCallback<Resource>>,
+}
+
+impl std::fmt::Debug for LocalOnlyNetProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalOnlyNetProvider")
+            .field("blocked_count", &self.blocked_count())
+            .finish()
+    }
+}
+
+impl Default for LocalOnlyNetProvider {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl LocalOnlyNetProvider {
+    /// Creates a new local-only network provider with an optional Blitz resource callback.
+    #[must_use]
+    pub fn new(resource_callback: Option<SharedCallback<Resource>>) -> Self {
+        Self {
+            blocked_count: AtomicUsize::new(0),
+            resource_callback,
+        }
+    }
+
+    /// Returns the number of remote resource requests blocked so far.
+    #[must_use]
+    pub fn blocked_count(&self) -> usize {
+        self.blocked_count.load(Ordering::Relaxed)
+    }
+}
+
+struct NoopCallback;
+
+impl NetCallback<Resource> for NoopCallback {
+    fn call(&self, _doc_id: usize, _result: Result<Resource, Option<String>>) {}
+}
+
+impl NetProvider<Resource> for LocalOnlyNetProvider {
+    fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler<Resource>>) {
+        let callback = self
+            .resource_callback
+            .clone()
+            .unwrap_or_else(|| Arc::new(NoopCallback));
+
+        if request.url.scheme() == "data" {
+            if let Ok(data_url) = data_url::DataUrl::process(request.url.as_str())
+                && let Ok((bytes, _)) = data_url.decode_to_vec()
+            {
+                handler.bytes(doc_id, Bytes::from(bytes), callback);
+                return;
+            }
+            callback.call(doc_id, Err(Some("Invalid data URI".to_string())));
+        } else {
+            self.blocked_count.fetch_add(1, Ordering::Relaxed);
+            debug!(
+                scheme = request.url.scheme(),
+                "blocked remote resource request"
+            );
+            callback.call(
+                doc_id,
+                Err(Some(
+                    "Remote network requests are blocked by default".to_string(),
+                )),
+            );
+        }
+    }
+}
+
+/// Registers the embedded Apache-2.0 fallback fonts directly with `parley::FontContext`
+/// without relying on system `fontconfig`.
+pub fn register_embedded_fonts(font_ctx: &mut FontContext) {
+    let font_blobs: [&[u8]; 10] = [
+        ARIMO_REGULAR_TTF,
+        ARIMO_ITALIC_TTF,
+        TINOS_REGULAR_TTF,
+        TINOS_BOLD_TTF,
+        TINOS_ITALIC_TTF,
+        TINOS_BOLD_ITALIC_TTF,
+        COUSINE_REGULAR_TTF,
+        COUSINE_BOLD_TTF,
+        COUSINE_ITALIC_TTF,
+        COUSINE_BOLD_ITALIC_TTF,
+    ];
+    for bytes in font_blobs {
+        font_ctx
+            .collection
+            .register_fonts(bytes.to_vec().into(), None);
+    }
+}
+
+/// Returns the user-agent stylesheet mapping legacy email font families to
+/// embedded metric-compatible fonts (`Arimo`, `Tinos`, `Cousine`).
+#[must_use]
+pub const fn font_alias_stylesheet() -> &'static str {
+    r"
+@font-face { font-family: 'Arial'; src: local('Arimo'); }
+@font-face { font-family: 'Helvetica'; src: local('Arimo'); }
+@font-face { font-family: 'Times New Roman'; src: local('Tinos'); }
+@font-face { font-family: 'Times'; src: local('Tinos'); }
+@font-face { font-family: 'Georgia'; src: local('Tinos'); }
+@font-face { font-family: 'Courier New'; src: local('Cousine'); }
+@font-face { font-family: 'Courier'; src: local('Cousine'); }
+"
+}
+
+/// Runs the full preparation pipeline on a raw RFC 5322 email:
+/// `mail-parser` -> `cid:` resolution -> sanitization -> Blitz normalization.
+///
+/// # Errors
+/// Returns [`RenderError::InvalidMimeMessage`] if `raw_eml` cannot be parsed.
+pub fn prepare_eml(raw_eml: &[u8], allow_remote: bool) -> Result<PreparedMail, RenderError> {
+    let message = MessageParser::default()
+        .parse(raw_eml)
+        .ok_or(RenderError::InvalidMimeMessage)?;
+
+    let cid_map = build_cid_map(&message);
+    let had_html_body = message
+        .html_body()
+        .any(|part| matches!(part.kind(), PartKind::Html));
+
+    let raw_html = if had_html_body {
+        let mut combined = String::new();
+        for part in message.html_body() {
+            if matches!(part.kind(), PartKind::Html)
+                && let Some(text) = part.text()
+            {
+                combined.push_str(&text);
+            }
+        }
+        replace_cid_uris(&combined, &cid_map)
+    } else if let Some(text) = message.body_text(0) {
+        let escaped = escape_html(&text);
+        format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre style=\"white-space:pre-wrap;font-family:monospace;\">{escaped}</pre></body></html>"
+        )
+    } else {
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body></body></html>".to_string()
+    };
+
+    let sanitized = sanitize_html_and_css(&raw_html, allow_remote);
+    let normalized = normalize_for_blitz(&sanitized);
+
+    Ok(PreparedMail {
+        message_id: None,
+        html: normalized,
+        had_html_body,
+    })
+}
+
+/// Builds a [`HtmlDocument`] using `HtmlDocument::from_html` (never `from_markup`),
+/// configured with embedded fallback fonts and [`LocalOnlyNetProvider`].
+#[must_use]
+pub fn build_blitz_document(prepared: &PreparedMail) -> (HtmlDocument, Arc<LocalOnlyNetProvider>) {
+    let net_provider = Arc::new(LocalOnlyNetProvider::new(None));
+    let mut font_ctx = FontContext::default();
+    register_embedded_fonts(&mut font_ctx);
+
+    let doc = HtmlDocument::from_html(
+        &prepared.html,
+        DocumentConfig {
+            base_url: Some("about:blank".to_string()),
+            ua_stylesheets: Some(vec![font_alias_stylesheet().to_string()]),
+            net_provider: Some(Arc::clone(&net_provider) as _),
+            font_ctx: Some(font_ctx),
+            ..Default::default()
+        },
+    );
+
+    (doc, net_provider)
+}
+
+fn allowed_html_tags() -> HashSet<&'static str> {
+    [
+        "a",
+        "abbr",
+        "b",
+        "blockquote",
+        "br",
+        "caption",
+        "center",
+        "code",
+        "col",
+        "colgroup",
+        "dd",
+        "del",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "figcaption",
+        "figure",
+        "font",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "i",
+        "img",
+        "ins",
+        "kbd",
+        "li",
+        "mark",
+        "ol",
+        "p",
+        "pre",
+        "q",
+        "s",
+        "samp",
+        "small",
+        "span",
+        "strong",
+        "sub",
+        "sup",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "u",
+        "ul",
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn allowed_style_properties() -> HashSet<&'static str> {
+    [
+        "align-items",
+        "background",
+        "background-color",
+        "border",
+        "border-bottom",
+        "border-collapse",
+        "border-color",
+        "border-left",
+        "border-radius",
+        "border-right",
+        "border-spacing",
+        "border-style",
+        "border-top",
+        "border-width",
+        "box-sizing",
+        "color",
+        "display",
+        "flex-direction",
+        "font-family",
+        "font-size",
+        "font-style",
+        "font-weight",
+        "gap",
+        "height",
+        "justify-content",
+        "letter-spacing",
+        "line-height",
+        "list-style-type",
+        "margin",
+        "margin-bottom",
+        "margin-left",
+        "margin-right",
+        "margin-top",
+        "max-height",
+        "max-width",
+        "min-height",
+        "min-width",
+        "padding",
+        "padding-bottom",
+        "padding-left",
+        "padding-right",
+        "padding-top",
+        "text-align",
+        "text-decoration",
+        "text-transform",
+        "vertical-align",
+        "white-space",
+        "width",
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn allowed_tag_attributes() -> HashMap<&'static str, HashSet<&'static str>> {
+    let mut tag_attrs: HashMap<&str, HashSet<&str>> = HashMap::new();
+    tag_attrs.insert("a", HashSet::from(["href", "title", "target"]));
+    tag_attrs.insert("img", HashSet::from(["src", "alt", "width", "height"]));
+    tag_attrs.insert(
+        "table",
+        HashSet::from([
+            "width",
+            "height",
+            "cellpadding",
+            "cellspacing",
+            "border",
+            "bgcolor",
+            "align",
+            "role",
+        ]),
+    );
+    tag_attrs.insert(
+        "td",
+        HashSet::from([
+            "width", "height", "colspan", "rowspan", "bgcolor", "align", "valign",
+        ]),
+    );
+    tag_attrs.insert(
+        "th",
+        HashSet::from([
+            "width", "height", "colspan", "rowspan", "bgcolor", "align", "valign", "scope",
+        ]),
+    );
+    tag_attrs.insert("tr", HashSet::from(["bgcolor", "align", "valign"]));
+    tag_attrs
+}
+
+/// Sanitizes HTML structure with `ammonia` and filters `<style>` blocks with `cssparser`.
+#[must_use]
+pub fn sanitize_html_and_css(input: &str, allow_remote: bool) -> String {
+    let (without_styles, extracted_styles) = extract_style_blocks(input);
+    let filtered_styles: Vec<String> = extracted_styles
+        .into_iter()
+        .map(|css| sanitize_css_stylesheet(&css, allow_remote))
+        .filter(|css| !css.trim().is_empty())
+        .collect();
+
+    let url_schemes: HashSet<&str> = ["http", "https", "mailto", "data"].into_iter().collect();
+
+    let cleaned_body = AmmoniaBuilder::empty()
+        .tags(allowed_html_tags())
+        .tag_attributes(allowed_tag_attributes())
+        .generic_attributes(HashSet::from(["class", "id", "style", "dir", "lang"]))
+        .filter_style_properties(allowed_style_properties())
+        .url_schemes(url_schemes)
+        .clean(&without_styles)
+        .to_string();
+
+    if filtered_styles.is_empty() {
+        format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{cleaned_body}</body></html>"
+        )
+    } else {
+        let joined = filtered_styles.join("\n");
+        format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{joined}</style></head><body>{cleaned_body}</body></html>"
+        )
+    }
+}
+
+/// Filters `<style>` CSS content using `cssparser`, removing `@import`,
+/// `mix-blend-mode`, and remote `url(...)` references when `allow_remote` is false.
+#[must_use]
+pub fn sanitize_css_stylesheet(css: &str, allow_remote: bool) -> String {
+    let mut input = ParserInput::new(css);
+    let mut parser = Parser::new(&mut input);
+    let mut out = String::new();
+    filter_css_tokens(&mut parser, allow_remote, &mut out);
+    out
+}
+
+fn filter_css_tokens(parser: &mut Parser<'_, '_>, allow_remote: bool, out: &mut String) {
+    while let Ok(token) = parser.next_including_whitespace_and_comments() {
+        match token {
+            Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
+                skip_until_semicolon(parser);
+            }
+            Token::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
+                skip_at_rule_block_if_mix_blend(parser, allow_remote, out);
+            }
+            Token::Function(fn_name) if fn_name.eq_ignore_ascii_case("url") => {
+                filter_url_function(parser, allow_remote, out);
+            }
+            Token::Ident(ident) if ident.eq_ignore_ascii_case("mix-blend-mode") => {
+                skip_until_semicolon_or_brace(parser);
+            }
+            Token::CurlyBracketBlock => write_nested_block(parser, '{', '}', allow_remote, out),
+            Token::ParenthesisBlock => write_nested_block(parser, '(', ')', allow_remote, out),
+            Token::SquareBracketBlock => write_nested_block(parser, '[', ']', allow_remote, out),
+            Token::Function(fn_name) => {
+                out.push_str(fn_name.as_ref());
+                write_nested_block(parser, '(', ')', allow_remote, out);
+            }
+            other => write_simple_css_token(other, allow_remote, out),
+        }
+    }
+}
+
+fn write_nested_block(
+    parser: &mut Parser<'_, '_>,
+    open: char,
+    close: char,
+    allow_remote: bool,
+    out: &mut String,
+) {
+    out.push(open);
+    let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
+        filter_css_tokens(inner, allow_remote, out);
+        Ok(())
+    });
+    out.push(close);
+}
+
+fn filter_url_function(parser: &mut Parser<'_, '_>, allow_remote: bool, out: &mut String) {
+    let mut blocked = false;
+    let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
+        while let Ok(tok) = inner.next() {
+            if let Token::QuotedString(s) | Token::UnquotedUrl(s) = tok
+                && !is_allowed_css_url(s.as_ref(), allow_remote)
+            {
+                blocked = true;
+            }
+        }
+        Ok(())
+    });
+    if !blocked {
+        out.push_str("url()");
+    }
+}
+
+fn write_simple_css_token(token: &Token<'_>, allow_remote: bool, out: &mut String) {
+    match token {
+        Token::UnquotedUrl(url) if !is_allowed_css_url(url.as_ref(), allow_remote) => {}
+        Token::Ident(ident) => out.push_str(ident.as_ref()),
+        Token::AtKeyword(name) => {
+            out.push('@');
+            out.push_str(name.as_ref());
+        }
+        Token::Hash(h) | Token::IDHash(h) => {
+            out.push('#');
+            out.push_str(h.as_ref());
+        }
+        Token::QuotedString(s) => {
+            out.push('"');
+            out.push_str(&s.replace('"', "\\\""));
+            out.push('"');
+        }
+        Token::UnquotedUrl(u) => {
+            out.push_str("url(\"");
+            out.push_str(u.as_ref());
+            out.push_str("\")");
+        }
+        Token::Number {
+            value, int_value, ..
+        } => {
+            if let Some(iv) = int_value {
+                out.push_str(&iv.to_string());
+            } else {
+                out.push_str(&value.to_string());
+            }
+        }
+        Token::Percentage { unit_value, .. } => {
+            out.push_str(&(unit_value * 100.0).to_string());
+            out.push('%');
+        }
+        Token::Dimension {
+            value,
+            int_value,
+            unit,
+            ..
+        } => {
+            if let Some(iv) = int_value {
+                out.push_str(&iv.to_string());
+            } else {
+                out.push_str(&value.to_string());
+            }
+            out.push_str(unit.as_ref());
+        }
+        Token::WhiteSpace(ws) => out.push_str(ws),
+        Token::Colon => out.push(':'),
+        Token::Semicolon => out.push(';'),
+        Token::Comma => out.push(','),
+        Token::Delim(ch) => out.push(*ch),
+        Token::IncludeMatch => out.push_str("~="),
+        Token::DashMatch => out.push_str("|="),
+        Token::PrefixMatch => out.push_str("^="),
+        Token::SuffixMatch => out.push_str("$="),
+        Token::SubstringMatch => out.push_str("*="),
+        Token::CDO => out.push_str("<!--"),
+        Token::CDC => out.push_str("-->"),
+        _ => {}
+    }
+}
+
+fn skip_until_semicolon(parser: &mut Parser<'_, '_>) {
+    while let Ok(tok) = parser.next_including_whitespace_and_comments() {
+        if matches!(tok, Token::Semicolon) {
+            break;
+        }
+    }
+}
+
+fn skip_until_semicolon_or_brace(parser: &mut Parser<'_, '_>) {
+    while let Ok(tok) = parser.next_including_whitespace_and_comments() {
+        if matches!(tok, Token::Semicolon | Token::CurlyBracketBlock) {
+            break;
+        }
+    }
+}
+
+fn skip_at_rule_block_if_mix_blend(
+    parser: &mut Parser<'_, '_>,
+    allow_remote: bool,
+    out: &mut String,
+) {
+    let mut header = String::new();
+    while let Ok(tok) = parser.next_including_whitespace_and_comments() {
+        match tok {
+            Token::CurlyBracketBlock => {
+                if header.to_ascii_lowercase().contains("mix-blend-mode") {
+                    let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(
+                        |_inner| Ok(()),
+                    );
+                } else {
+                    out.push_str("@supports");
+                    out.push_str(&header);
+                    out.push('{');
+                    let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(
+                        |inner| {
+                            filter_css_tokens(inner, allow_remote, out);
+                            Ok(())
+                        },
+                    );
+                    out.push('}');
+                }
+                break;
+            }
+            Token::ParenthesisBlock => {
+                header.push('(');
+                let _ =
+                    parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
+                        filter_css_tokens(inner, allow_remote, &mut header);
+                        Ok(())
+                    });
+                header.push(')');
+            }
+            Token::WhiteSpace(ws) => header.push_str(ws),
+            Token::Ident(id) => header.push_str(id.as_ref()),
+            Token::Colon => header.push(':'),
+            Token::Delim(ch) => header.push(*ch),
+            _ => {}
+        }
+    }
+}
+
+fn is_allowed_css_url(url: &str, allow_remote: bool) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.starts_with("data:image/")
+        || (allow_remote && (trimmed.starts_with("http://") || trimmed.starts_with("https://")))
+}
+
+/// Normalizes Blitz-incompatible email HTML/CSS patterns by priority:
+/// 1. Spacer `<td>` elements with `height` + `max-height:1px`.
+/// 2. `display: table-cell` CTA buttons with small fixed `height`.
+/// 3. Table separator/border rules (`<tr>` borders, 3-column separators).
+/// 4. `mix-blend-mode` removal.
+#[must_use]
+pub fn normalize_for_blitz(html: &str) -> String {
+    let step1 = normalize_td_spacers(html);
+    let step2 = normalize_table_cell_buttons(&step1);
+    let step3 = normalize_table_separators(&step2);
+    step3.replace("mix-blend-mode", "data-kaap-ignored-blend")
+}
+
+fn normalize_td_spacers(html: &str) -> String {
+    if html.contains("<td") && html.contains("max-height:1px") || html.contains("max-height: 1px") {
+        html.replace("max-height:1px", "max-height:none")
+            .replace("max-height: 1px", "max-height: none")
+    } else {
+        html.to_string()
+    }
+}
+
+fn normalize_table_cell_buttons(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    for segment in html.split_inclusive('>') {
+        if segment.contains("display:table-cell") || segment.contains("display: table-cell") {
+            let fixed = segment
+                .replace("height:5px", "min-height:5px")
+                .replace("height: 5px", "min-height: 5px");
+            out.push_str(&fixed);
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out
+}
+
+fn normalize_table_separators(html: &str) -> String {
+    html.replace(
+        "border-collapse:collapse",
+        "border-collapse:separate;border-spacing:0",
+    )
+    .replace(
+        "border-collapse: collapse",
+        "border-collapse: separate; border-spacing: 0",
+    )
+}
+
+fn extract_style_blocks(html: &str) -> (String, Vec<String>) {
+    let mut cleaned = String::with_capacity(html.len());
+    let mut styles = Vec::new();
+    let mut rest = html;
+
+    while let Some(start) = find_ascii_case_insensitive(rest, "<style") {
+        cleaned.push_str(&rest[..start]);
+        let after_open = &rest[start..];
+        let Some(tag_end) = after_open.find('>') else {
+            cleaned.push_str(after_open);
+            return (cleaned, styles);
+        };
+        let content_start = &after_open[tag_end + 1..];
+        if let Some(close_idx) = find_ascii_case_insensitive(content_start, "</style>") {
+            styles.push(content_start[..close_idx].to_string());
+            rest = &content_start[close_idx + 8..];
+        } else {
+            cleaned.push_str(after_open);
+            return (cleaned, styles);
+        }
+    }
+
+    cleaned.push_str(rest);
+    (cleaned, styles)
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return None;
+    }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+fn build_cid_map(message: &Message<'_>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for part in message.parts() {
+        let Some(raw_cid) = part.content_id() else {
+            continue;
+        };
+        let cid = raw_cid.trim().trim_start_matches('<').trim_end_matches('>');
+        if cid.is_empty() {
+            continue;
+        }
+        let mime = match part.content_type() {
+            Some(ct) => match ct.subtype() {
+                Some(sub) => format!("{}/{}", ct.ctype(), sub),
+                None => ct.ctype().to_string(),
+            },
+            None => "application/octet-stream".to_string(),
+        };
+        let decoded = part.decoded();
+        let encoded = BASE64.encode(decoded.as_ref());
+        let data_uri = format!("data:{mime};base64,{encoded}");
+        map.insert(cid.to_string(), data_uri.clone());
+        map.insert(cid.to_ascii_lowercase(), data_uri);
+    }
+    map
+}
+
+fn replace_cid_uris(html: &str, cid_map: &HashMap<String, String>) -> String {
+    if cid_map.is_empty() {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+
+    while let Some(pos) = find_ascii_case_insensitive(rest, "cid:") {
+        out.push_str(&rest[..pos]);
+        let after_prefix = &rest[pos + 4..];
+        let end = after_prefix
+            .find(['"', '\'', ')', ' ', '\t', '\r', '\n', '<', '>'])
+            .unwrap_or(after_prefix.len());
+        let raw_cid = &after_prefix[..end];
+        let clean_cid = raw_cid.trim_start_matches('<').trim_end_matches('>');
+
+        if let Some(data_uri) = cid_map
+            .get(clean_cid)
+            .or_else(|| cid_map.get(&clean_cid.to_ascii_lowercase()))
+        {
+            out.push_str(data_uri);
+        } else {
+            out.push_str("cid:");
+            out.push_str(raw_cid);
+        }
+        rest = &after_prefix[end..];
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizer_fixes_spacer_max_height() {
+        let html = r#"<table width="600"><tr><td height="32" style="height:32px;max-height:1px;font-size:1px;">&nbsp;</td></tr></table>"#;
+        let out = normalize_for_blitz(html);
+        assert!(!out.contains("max-height:1px"));
+        assert!(out.contains("max-height:none"));
+    }
+
+    #[test]
+    fn normalizer_fixes_table_cell_button_height() {
+        let html = r#"<a style="display:table-cell;height:5px;padding:16px 40px;">Action</a>"#;
+        let out = normalize_for_blitz(html);
+        assert!(out.contains("min-height:5px"));
+    }
+
+    #[test]
+    fn normalizer_rewrites_border_collapse_and_mix_blend() {
+        let html = r#"<table style="border-collapse:collapse;"><tr><td style="border-top:1px solid #000;">A</td></tr></table>"#;
+        let out = normalize_for_blitz(html);
+        assert!(out.contains("border-collapse:separate"));
+
+        let css = "@supports (mix-blend-mode: difference) { .logo { display: block; } } .ok { color: #111; }";
+        let sanitized_css = sanitize_css_stylesheet(css, false);
+        assert!(!sanitized_css.contains("mix-blend-mode"));
+        assert!(sanitized_css.contains(".ok"));
+    }
+
+    #[test]
+    fn sanitizer_strips_scripts_and_remote_css_import() {
+        let html = r#"<style>@import url("https://tracker.invalid/a.css"); p { color: red; }</style><script>alert(1)</script><p onclick="evil()">Hi</p>"#;
+        let cleaned = sanitize_html_and_css(html, false);
+        assert!(!cleaned.contains("<script"));
+        assert!(!cleaned.contains("onclick"));
+        assert!(!cleaned.contains("tracker.invalid"));
+        assert!(cleaned.contains("color"));
+    }
+
+    #[test]
+    fn prepare_eml_resolves_cid_and_xhtml_doctype_uses_from_html() -> Result<(), RenderError> {
+        let raw = concat!(
+            "From: a@example.org\r\n",
+            "To: b@example.org\r\n",
+            "Subject: Test\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=\"b1\"\r\n\r\n",
+            "--b1\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">",
+            "<html><body><img src=\"cid:logo1\"></body></html>\r\n",
+            "--b1\r\n",
+            "Content-Type: image/png\r\n",
+            "Content-ID: <logo1>\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "AAAA\r\n",
+            "--b1--\r\n"
+        );
+        let prepared = prepare_eml(raw.as_bytes(), false)?;
+        assert!(prepared.had_html_body);
+        assert!(prepared.html.contains("data:image/png;base64,"));
+        let (_doc, net) = build_blitz_document(&prepared);
+        assert_eq!(net.blocked_count(), 0);
+        Ok(())
+    }
+}

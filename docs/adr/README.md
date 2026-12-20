@@ -1,0 +1,50 @@
+# Registre des décisions d'architecture (ADR)
+
+Conformément aux règles du projet, toute décision structurante d'architecture ou de choix technologique est consignée ici sous la forme d'un ADR (Architecture Decision Record) au format MADR court.
+
+## Index des ADR
+
+| Numéro | Titre | Statut | Date |
+|---|---|---|---|
+| [0001](0001-rust-core-language.md) | Rust comme langage cœur | Accepté | 2026-12-20 |
+| [0002](0002-slint-ui-framework.md) | Slint comme interface utilisateur | Proposé | 2026-12-20 |
+| [0003](0003-tokio-async-runtime.md) | Tokio comme runtime asynchrone | Accepté | 2026-12-20 |
+| [0004](0004-sqlite-fts5-local-storage.md) | SQLite et FTS5 pour le stockage local | Proposé | 2026-12-20 |
+| [0005](0005-hexagonal-architecture-provider-adapters.md) | Architecture hexagonale et adaptateurs fournisseurs séparés | Accepté | 2026-12-20 |
+| [0006](0006-os-keyring-secret-storage.md) | Stockage des secrets dans le trousseau OS (crate `keyring`) | Proposé | 2026-12-20 |
+| [0007](0007-optional-notification-relay.md) | Relais de notifications optionnel sans stockage des corps de mails | Proposé | 2026-12-20 |
+
+## Modèle MADR court
+
+```markdown
+# NNNN : Titre court de la décision
+
+- **Statut** : Proposé | Accepté | Remplacé par ADR-XXXX | Rejeté
+- **Date** : YYYY-MM-DD
+
+## Contexte et problème
+
+Description concise du besoin, des contraintes techniques et de l'enjeu.
+
+## Décision retenue
+
+Choix formulé clairement et périmètre d'application.
+
+## Alternatives envisagées
+
+### Option A
+- **Avantages** : ...
+- **Inconvénients** : ...
+
+### Option B
+- **Avantages** : ...
+- **Inconvénients** : ...
+
+## Conséquences
+
+Impacts positifs, dettes acceptées et risques à surveiller.
+
+## Critères de validation (si statut Proposé)
+
+Points à vérifier expérimentalement avant de passer au statut Accepté.
+```

@@ -8,6 +8,14 @@ updates:
       cargo-dependencies:
         patterns:
           - "*"
+    ignore:
+      # aligned with blitz-dom, bump together with Blitz
+      - dependency-name: "parley"
+      # breaking API in 0.x, needs manual migration in kaap-render
+      - dependency-name: "cssparser"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"

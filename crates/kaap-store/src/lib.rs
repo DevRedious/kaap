@@ -1092,11 +1092,15 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn test_secret() -> SecretString {
+        SecretString::from(Uuid::now_v7().to_string())
+    }
+
     #[test]
     fn sqlcipher_database_rejects_wrong_key() -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-test-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
 
         let _store = SqliteStore::open_encrypted(&db_path, &key)?;
 
@@ -1113,7 +1117,7 @@ mod tests {
     fn sqlcipher_rejects_empty_secret_key() -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-empty-key-{nonce}.db"));
-        let empty = SecretString::from("");
+        let empty = SecretString::from(String::new());
 
         let res = SqliteStore::open_encrypted(&db_path, &empty);
         assert!(matches!(res, Err(StoreError::EmptyEncryptionKey)));
@@ -1127,7 +1131,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-roundtrip-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
@@ -1196,7 +1200,7 @@ mod tests {
     {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-shared-conn-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         // Connection-scoped TEMP TABLE only persists when subsequent operations share the same SQLite handle.
@@ -1239,7 +1243,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-fts-trigger-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
@@ -1319,7 +1323,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-cascade-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
@@ -1402,7 +1406,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-migrations-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
 
         {
             let store = SqliteStore::open_encrypted(&db_path, &key)?;
@@ -1452,7 +1456,7 @@ mod tests {
     {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-idempotent-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
@@ -1552,7 +1556,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-resync-{nonce}.db"));
-        let key = SecretString::from("test-only-random-key");
+        let key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();

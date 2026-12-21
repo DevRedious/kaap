@@ -72,6 +72,10 @@ impl SecretStore for MemorySecrets {
     }
 }
 
+fn test_secret() -> SecretString {
+    SecretString::from(AccountId::new().to_string())
+}
+
 #[tokio::test]
 #[ignore = "requires a real local IMAP server container (GreenMail or Dovecot)"]
 async fn syncs_real_imap_container_inbox() -> Result<(), Box<dyn std::error::Error>> {
@@ -82,10 +86,8 @@ async fn syncs_real_imap_container_inbox() -> Result<(), Box<dyn std::error::Err
 
     let db_path = std::env::temp_dir().join("kaap-imap-integration.db");
     let _ = std::fs::remove_file(&db_path);
-    let store = Arc::new(SqliteStore::open_encrypted(
-        &db_path,
-        &SecretString::from("integration-test-only-key"),
-    )?);
+    let key = test_secret();
+    let store = Arc::new(SqliteStore::open_encrypted(&db_path, &key)?);
     let secrets = Arc::new(MemorySecrets::default());
 
     let account_id = AccountId::new();

@@ -8,7 +8,12 @@ publish.workspace = true
 [dependencies]
 kaap-domain = { workspace = true }
 kaap-provider = { workspace = true }
+secrecy = { workspace = true }
 thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
 
 [lints]
 workspace = true

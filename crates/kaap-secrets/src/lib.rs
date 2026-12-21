@@ -12,7 +12,7 @@
 //! Must never import SQLite/storage crates (`kaap-store`, `rusqlite`), UI crates
 //! (`kaap-ui`, `dioxus`, `blitz-*`), or network clients.
 
-use kaap_core::{CoreError, CoreFuture, SecretStore};
+use kaap_core::{CoreError, CoreFuture, ExposeSecret, SecretStore, SecretString};
 use kaap_domain::AccountId;
 use keyring::Entry;
 use thiserror::Error;
@@ -57,11 +57,11 @@ impl SecretStore for KeyringSecretStore {
         &'a self,
         account_id: AccountId,
         kind: &'a str,
-    ) -> CoreFuture<'a, Option<String>> {
+    ) -> CoreFuture<'a, Option<SecretString>> {
         let result =
             self.entry_for(account_id, kind)
                 .and_then(|entry| match entry.get_password() {
-                    Ok(secret) => Ok(Some(secret)),
+                    Ok(secret) => Ok(Some(SecretString::from(secret))),
                     Err(keyring::Error::NoEntry) => Ok(None),
                     Err(err) => Err(SecretError::Keyring(err)),
                 });
@@ -72,11 +72,13 @@ impl SecretStore for KeyringSecretStore {
         &'a self,
         account_id: AccountId,
         kind: &'a str,
-        value: &'a str,
+        value: &'a SecretString,
     ) -> CoreFuture<'a, ()> {
-        let result = self
-            .entry_for(account_id, kind)
-            .and_then(|entry| entry.set_password(value).map_err(SecretError::Keyring));
+        let result = self.entry_for(account_id, kind).and_then(|entry| {
+            entry
+                .set_password(value.expose_secret())
+                .map_err(SecretError::Keyring)
+        });
         Box::pin(async move { result.map_err(|err| CoreError::SecretStore(err.to_string())) })
     }
 

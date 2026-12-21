@@ -1,0 +1,25 @@
+[package]
+name = "kaap-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+kaap-core = { workspace = true }
+kaap-domain = { workspace = true }
+kaap-provider = { workspace = true }
+kaap-provider-imap = { workspace = true }
+kaap-secrets = { workspace = true }
+kaap-store = { workspace = true }
+rpassword = { workspace = true }
+secrecy = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

@@ -6,9 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+directories = { workspace = true }
 kaap-core = { workspace = true }
 kaap-domain = { workspace = true }
 kaap-provider = { workspace = true }
+rand = { workspace = true }
 rusqlite = { workspace = true }
 secrecy = { workspace = true }
 thiserror = { workspace = true }

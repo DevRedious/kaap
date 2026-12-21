@@ -15,13 +15,12 @@
 //! belong in `kaap-domain`, `kaap-core`, `kaap-store`, and `kaap-render`.
 
 use std::any::Any;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use dioxus_native::{Config, WindowAttributes};
 use kaap_core::SecretStore;
 use kaap_secrets::KeyringSecretStore;
-use kaap_store::StoreConfig;
+use kaap_store::{StoreConfig, default_profile_db_path};
 use kaap_ui::KaapRoot;
 use tracing::info;
 
@@ -33,7 +32,7 @@ fn main() -> anyhow::Result<()> {
 
     let secret_store: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore::default());
     let store_config = StoreConfig {
-        db_path: PathBuf::from("kaap.db"),
+        db_path: default_profile_db_path()?,
     };
 
     let contexts: Vec<Box<dyn Fn() -> Box<dyn Any> + Send + Sync>> = vec![

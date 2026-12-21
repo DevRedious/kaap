@@ -16,7 +16,7 @@ L'espace de travail Rust est découpé autour d'un noyau pur, d'un pipeline de r
 - `apps/kaap-desktop` : binaire desktop assemblant `kaap-ui`, `kaap-render`, `kaap-core` et les adaptateurs.
 - `apps/mobile` : placeholder pour les futures cibles Android et iOS (v0.4).
 - `backend/relay` : placeholder pour le relais de notifications optionnel sans stockage des corps de mails (v0.6).
-- Futurs crates prévus par la feuille de route : adaptateurs fournisseurs (`kaap-provider-imap` en v0.1, `kaap-provider-gmail` en v0.2, `kaap-provider-graph` en v0.3) et adaptateur entrant `kaap-mcp` (v0.5).
+- Futurs crates prévus par la feuille de route : adaptateurs fournisseurs (`kaap-provider-imap` en v0.1, `kaap-provider-gmail` en v0.2, `kaap-provider-graph` en v0.3), adaptateur entrant `kaap-mcp` (v0.5) et future crate d'IA locale `kaap-ai` (statut : planifiée, voir [ADR-0010](../adr/0010-optional-local-ai.md)).
 
 ```mermaid
 flowchart TD

@@ -15,6 +15,7 @@ Conformément aux règles du projet, toute décision structurante d'architecture
 | [0007](0007-optional-notification-relay.md) | Relais de notifications optionnel sans stockage des corps de mails | Proposé | 2026-12-20 |
 | [0008](0008-html-mail-rendering-pipeline.md) | Pipeline de rendu des emails HTML (`kaap-render`) | Accepté | 2026-12-20 |
 | [0009](0009-domain-model-and-ports.md) | Modèle du domaine et découpage des ports hexagonaux | Accepté | 2026-12-21 |
+| [0010](0010-optional-local-ai.md) | IA locale optionnelle avec `mistral.rs` | Proposé | 2026-12-21 |
 
 ## Modèle MADR court
 

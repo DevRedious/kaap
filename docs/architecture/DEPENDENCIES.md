@@ -36,6 +36,20 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | `tracing` | `0.1.45` | `MIT` | Instrumentation structurée | Diagnostics propres sans fuite de secrets |
 | `tracing-subscriber` | `0.3.24` | `MIT` | Initialisation des journaux dans les binaires | Standard pour `tracing` |
 | `cargo_metadata` | `0.23.1` | `MIT` | Inspection du graphe de dépendances dans `xtask` | Vérification automatisée des frontières hexagonales (`check-arch`) |
+| `directories` | `6.0.0` | `MIT OR Apache-2.0` | Résolution du dossier de données profil par OS | Emplacement standard XDG/AppData/Application Support pour `kaap.db` |
+| `rand` | `0.9.5` | `MIT OR Apache-2.0` | Génération CSPRNG de la clé maître SQLCipher | Initialisation locale automatique sans dépendre d'OpenSSL |
+| `secrecy` | `0.10.3` | `Apache-2.0 OR MIT` | Protection en mémoire des secrets et clés DB | Évite la copie non intentionnelle et efface à la libération |
+| `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | Mise à zéro mémoire explicite | Effacement sûr des tampons de secrets |
+| `async-imap` (`runtime-tokio`) | `0.12.0` | `MIT OR Apache-2.0` | Client IMAP asynchrone (ADR-0011) | Intégration native Tokio sans `async-std` |
+| `imap-proto` | `0.17.0` | `MIT OR Apache-2.0` | Structures `ENVELOPE`, `BODYSTRUCTURE`, `SPECIAL-USE` | Décodage typé des réponses IMAP et tests unitaires purs |
+| `tokio-rustls` (`ring`) | `0.26.6` | `MIT OR Apache-2.0` | Adaptateur TLS asynchrone pour Tokio | Chiffrement `IMAPS` / `STARTTLS` sans OpenSSL |
+| `rustls` (`ring`) | `0.23.49` | `Apache-2.0 OR ISC OR MIT` | Pile TLS 1.2/1.3 en Rust | Primitives `ring`, zéro dépendance CMake/`aws-lc-rs` |
+| `rustls-platform-verifier` | `0.7.1` | `MIT OR Apache-2.0` | Vérification des certificats via le magasin OS | Validation conforme au système (Linux/macOS/Windows) |
+| `rustls-pki-types` | `1.16.0` | `MIT OR Apache-2.0` | Types `ServerName` et PKI de `rustls` | Interface standard `rustls 0.23` |
+| `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | Consommation des streams `async-imap` | `TryStreamExt` pour collecter `FETCH` / `LIST` |
+| `chrono` | `0.4.46` | `MIT OR Apache-2.0` | Horodatages `INTERNALDATE` / RFC 2822 | Requis par `async-imap 0.12.0` et formatage dates CLI |
+| `clap` (`derive`) | `4.6.10` | `MIT OR Apache-2.0` | Parsing des sous-commandes de `kaap-cli` | Interface CLI typée pour `account add`, `sync`, `list` |
+| `rpassword` | `7.5.5` | `Apache-2.0` | Lecture masquée du mot de passe IMAP | Évite les mots de passe en arguments CLI ou variables d'environnement |
 
 ## Polices embarquées
 

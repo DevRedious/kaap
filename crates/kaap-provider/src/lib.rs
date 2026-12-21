@@ -2,9 +2,10 @@
 //!
 //! Role:
 //! Defines the provider-independent synchronization model (`SyncCursor`,
-//! `SyncDelta`, `FlagChange`, `MailMutation`, `ProviderCapabilities`,
-//! `ProviderAdapter`, `ProviderError`) implemented by protocol adapters
-//! (`IMAP/SMTP`, Gmail API, Microsoft Graph).
+//! `SyncDelta`, `SyncedMessage`, `RemoteMessageId`, `ImapMessageId`,
+//! `ImapCursor`, `ImapEndpoint`, `FlagChange`, `MailMutation`,
+//! `ProviderCapabilities`, `ProviderAdapter`, `ProviderError`) implemented by
+//! protocol adapters (`IMAP/SMTP`, Gmail API, Microsoft Graph).
 //!
 //! Allowed dependencies:
 //! `kaap-domain` and `thiserror`.
@@ -13,10 +14,11 @@
 //! Must never import concrete protocol crates (`imap`, `reqwest`), storage
 //! (`rusqlite`), secret stores (`keyring`), or UI crates (`dioxus`, `blitz-*`).
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use kaap_domain::{AccountId, Folder, FolderId, MessageFlags, MessageId};
+use kaap_domain::{AccountId, Folder, FolderId, MessageFlags, MessageId, MessageSummary};
 use thiserror::Error;
 
 /// Boxed asynchronous future used by object-safe provider ports.
@@ -59,6 +61,159 @@ pub struct ProviderCapabilities {
     pub supports_labels: bool,
 }
 
+/// TLS connection mode required when connecting to an IMAP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImapTlsMode {
+    /// Implicit TLS from connection start (standard port 993).
+    ImplicitTls,
+    /// Explicit TLS upgrade via `STARTTLS` immediately after greeting (port 143).
+    StartTls,
+}
+
+impl ImapTlsMode {
+    /// Picks implicit TLS on port `993` and `STARTTLS` on other ports (e.g. `143`).
+    #[must_use]
+    pub const fn default_for_port(port: u16) -> Self {
+        if port == 993 {
+            Self::ImplicitTls
+        } else {
+            Self::StartTls
+        }
+    }
+
+    /// Returns the canonical string representation used in local persistence.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ImplicitTls => "implicit_tls",
+            Self::StartTls => "starttls",
+        }
+    }
+
+    /// Parses a persisted TLS mode string.
+    ///
+    /// # Errors
+    /// Returns [`ProviderError::Protocol`] if the value is unknown.
+    pub fn parse(raw: &str) -> Result<Self, ProviderError> {
+        match raw {
+            "implicit_tls" => Ok(Self::ImplicitTls),
+            "starttls" => Ok(Self::StartTls),
+            other => Err(ProviderError::Protocol(format!(
+                "unknown IMAP TLS mode: {other}"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for ImapTlsMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+/// Non-secret IMAP connection settings persisted per account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImapEndpoint {
+    /// Configured account identifier.
+    pub account_id: AccountId,
+    /// Server DNS hostname (used for TCP connection and TLS SNI verification).
+    pub host: String,
+    /// Server TCP port (`993` for IMAPS, `143` for STARTTLS).
+    pub port: u16,
+    /// Mandatory encrypted transport negotiation mode.
+    pub tls_mode: ImapTlsMode,
+}
+
+/// Protocol-level IMAP identity combining mailbox name, `UIDVALIDITY`, and `UID`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImapMessageId {
+    /// Mailbox name on the server (e.g., `"INBOX"`).
+    pub mailbox: String,
+    /// Mailbox `UIDVALIDITY` epoch assigned by the server.
+    pub uid_validity: u32,
+    /// Unique message identifier within that `UIDVALIDITY` epoch.
+    pub uid: u32,
+}
+
+/// Provider-scoped remote identity used for idempotent message correlation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RemoteMessageId {
+    /// IMAP mailbox identity (`mailbox`, `UIDVALIDITY`, `UID`).
+    Imap(ImapMessageId),
+}
+
+impl RemoteMessageId {
+    /// Returns `(provider_slug, scope, unique_key)` for persistence uniqueness constraints.
+    #[must_use]
+    pub fn storage_tuple(&self) -> (&'static str, String, String) {
+        match self {
+            Self::Imap(imap) => (
+                "imap",
+                format!("{}:{}", imap.mailbox, imap.uid_validity),
+                imap.uid.to_string(),
+            ),
+        }
+    }
+}
+
+/// Structured cursor payload for incremental IMAP synchronization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImapCursor {
+    /// Server `UIDVALIDITY` epoch at the time `last_uid` was synced.
+    pub uid_validity: u32,
+    /// Highest message `UID` synced so far within `uid_validity` (`0` if mailbox empty).
+    pub last_uid: u32,
+}
+
+impl ImapCursor {
+    const PREFIX: &'static str = "imap:v1:";
+
+    /// Encodes the cursor into an opaque token suitable for [`SyncCursor::token`].
+    #[must_use]
+    pub fn encode(self) -> String {
+        format!("{}{}:{}", Self::PREFIX, self.uid_validity, self.last_uid)
+    }
+
+    /// Decodes a cursor token produced by [`Self::encode`].
+    ///
+    /// # Errors
+    /// Returns [`ProviderError::Protocol`] if the token format is invalid or `uid_validity == 0`.
+    pub fn decode(token: &str) -> Result<Self, ProviderError> {
+        let Some(rest) = token.strip_prefix(Self::PREFIX) else {
+            return Err(ProviderError::Protocol(format!(
+                "invalid IMAP cursor prefix: {token}"
+            )));
+        };
+        let Some((validity_str, uid_str)) = rest.split_once(':') else {
+            return Err(ProviderError::Protocol(format!(
+                "malformed IMAP cursor payload: {token}"
+            )));
+        };
+        let uid_validity: u32 = validity_str
+            .parse()
+            .map_err(|err| ProviderError::Protocol(format!("invalid IMAP uid_validity: {err}")))?;
+        if uid_validity == 0 {
+            return Err(ProviderError::Protocol(
+                "IMAP uid_validity must be non-zero".to_string(),
+            ));
+        }
+        let last_uid: u32 = uid_str
+            .parse()
+            .map_err(|err| ProviderError::Protocol(format!("invalid IMAP last_uid: {err}")))?;
+        Ok(Self {
+            uid_validity,
+            last_uid,
+        })
+    }
+
+    /// Returns `true` when the server's `UIDVALIDITY` differs from the stored epoch,
+    /// requiring a full folder resynchronization.
+    #[must_use]
+    pub const fn needs_full_resync(self, server_uid_validity: u32) -> bool {
+        self.uid_validity != server_uid_validity
+    }
+}
+
 /// Opaque incremental synchronization cursor persisted per account/folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncCursor {
@@ -66,8 +221,17 @@ pub struct SyncCursor {
     pub account_id: AccountId,
     /// Optional folder scope when synchronization is folder-based.
     pub folder_id: Option<FolderId>,
-    /// Provider-specific opaque cursor token (e.g., UID, `historyId`, `deltaLink`).
+    /// Provider-specific opaque cursor token (e.g., encoded [`ImapCursor`], `historyId`, `deltaLink`).
     pub token: String,
+}
+
+/// Newly fetched or updated message summary paired with its remote identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedMessage {
+    /// Remote provider identity for idempotent upsert.
+    pub remote_id: RemoteMessageId,
+    /// Normalized message summary stored locally.
+    pub summary: MessageSummary,
 }
 
 /// Flag update reported for an existing message during incremental sync.
@@ -84,8 +248,11 @@ pub struct FlagChange {
 pub struct SyncDelta {
     /// Updated cursor to persist atomically with the changes.
     pub next_cursor: SyncCursor,
-    /// Identifiers of newly fetched or updated messages.
-    pub updated_messages: Vec<MessageId>,
+    /// Folders whose prior cached messages must be cleared before applying `updated_messages`
+    /// (for example after an IMAP `UIDVALIDITY` reset).
+    pub resynced_folders: Vec<FolderId>,
+    /// Newly fetched or updated messages with their remote identity and summary.
+    pub updated_messages: Vec<SyncedMessage>,
     /// Identifiers of messages removed on the server.
     pub deleted_messages: Vec<MessageId>,
     /// Flag updates observed for existing messages.
@@ -194,5 +361,52 @@ mod tests {
         for mutation in variants {
             assert_eq!(mutation.message_id(), msg_id);
         }
+    }
+
+    #[test]
+    fn imap_cursor_roundtrips_and_detects_uidvalidity_change() -> Result<(), ProviderError> {
+        let cursor = ImapCursor {
+            uid_validity: 1_700_000_001,
+            last_uid: 420,
+        };
+        let encoded = cursor.encode();
+        let decoded = ImapCursor::decode(&encoded)?;
+        assert_eq!(decoded, cursor);
+        assert!(!decoded.needs_full_resync(1_700_000_001));
+        assert!(decoded.needs_full_resync(1_700_000_002));
+        Ok(())
+    }
+
+    #[test]
+    fn imap_cursor_rejects_malformed_tokens() {
+        for bad in [
+            "",
+            "uid:42",
+            "imap:v1:0:10",
+            "imap:v1:123",
+            "imap:v1:abc:10",
+            "imap:v1:123:xyz",
+        ] {
+            assert!(
+                matches!(ImapCursor::decode(bad), Err(ProviderError::Protocol(_))),
+                "expected Protocol error for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn imap_tls_mode_defaults_and_parses() -> Result<(), ProviderError> {
+        assert_eq!(ImapTlsMode::default_for_port(993), ImapTlsMode::ImplicitTls);
+        assert_eq!(ImapTlsMode::default_for_port(143), ImapTlsMode::StartTls);
+        assert_eq!(
+            ImapTlsMode::parse(ImapTlsMode::ImplicitTls.as_str())?,
+            ImapTlsMode::ImplicitTls
+        );
+        assert_eq!(
+            ImapTlsMode::parse(ImapTlsMode::StartTls.as_str())?,
+            ImapTlsMode::StartTls
+        );
+        assert!(ImapTlsMode::parse("plaintext").is_err());
+        Ok(())
     }
 }

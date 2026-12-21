@@ -3,8 +3,11 @@
 //! Role:
 //! Enforces hexagonal crate dependency boundaries via `cargo_metadata`
 //! (`check-arch`): ensures `kaap-domain` has zero I/O, database, network,
-//! async, secret, or UI dependencies, and ensures `kaap-render` has zero
-//! dependency on `kaap-ui`, `dioxus`, `dioxus-native`, or `blitz-shell`.
+//! async, secret, or UI dependencies; `kaap-core` and `kaap-provider` never
+//! pull adapters (`kaap-provider-imap`, `kaap-store`, `kaap-secrets`, `kaap-ui`)
+//! or network/TLS stacks; `kaap-render` has zero dependency on `kaap-ui` or
+//! windowing runtimes; and `kaap-provider-imap` never pulls storage, secrets,
+//! UI, or OpenSSL.
 //!
 //! Allowed dependencies:
 //! `anyhow` and `cargo_metadata`.
@@ -35,15 +38,81 @@ const FORBIDDEN_FOR_DOMAIN: &[&str] = &[
     "reqwest",
     "ammonia",
     "mail-parser",
+    "async-imap",
+    "imap-proto",
+    "tokio-rustls",
+    "rustls",
+    "rustls-platform-verifier",
     "kaap-core",
     "kaap-store",
     "kaap-secrets",
     "kaap-render",
     "kaap-ui",
     "kaap-provider",
+    "kaap-provider-imap",
 ];
 
-const FORBIDDEN_FOR_RENDER: &[&str] = &["kaap-ui", "dioxus", "dioxus-native", "blitz-shell"];
+const FORBIDDEN_FOR_CORE: &[&str] = &[
+    "kaap-store",
+    "kaap-secrets",
+    "kaap-provider-imap",
+    "kaap-render",
+    "kaap-ui",
+    "rusqlite",
+    "keyring",
+    "async-imap",
+    "imap-proto",
+    "tokio-rustls",
+    "rustls",
+    "rustls-platform-verifier",
+    "reqwest",
+    "dioxus",
+    "dioxus-native",
+    "blitz-shell",
+];
+
+const FORBIDDEN_FOR_PROVIDER: &[&str] = &[
+    "kaap-core",
+    "kaap-store",
+    "kaap-secrets",
+    "kaap-provider-imap",
+    "kaap-render",
+    "kaap-ui",
+    "rusqlite",
+    "keyring",
+    "async-imap",
+    "imap-proto",
+    "tokio-rustls",
+    "rustls",
+    "rustls-platform-verifier",
+    "reqwest",
+    "dioxus",
+    "dioxus-native",
+    "blitz-shell",
+];
+
+const FORBIDDEN_FOR_RENDER: &[&str] = &[
+    "kaap-ui",
+    "kaap-provider-imap",
+    "dioxus",
+    "dioxus-native",
+    "blitz-shell",
+    "async-imap",
+    "tokio-rustls",
+    "rustls",
+];
+
+const FORBIDDEN_FOR_IMAP_ADAPTER: &[&str] = &[
+    "kaap-store",
+    "kaap-secrets",
+    "kaap-ui",
+    "rusqlite",
+    "keyring",
+    "openssl-sys",
+    "dioxus",
+    "dioxus-native",
+    "blitz-shell",
+];
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -117,7 +186,15 @@ fn verify_architecture_rules(metadata: &Metadata) -> Result<()> {
     }
 
     assert_no_forbidden_transitive("kaap-domain", FORBIDDEN_FOR_DOMAIN, &pkg_names, &graph)?;
+    assert_no_forbidden_transitive("kaap-core", FORBIDDEN_FOR_CORE, &pkg_names, &graph)?;
+    assert_no_forbidden_transitive("kaap-provider", FORBIDDEN_FOR_PROVIDER, &pkg_names, &graph)?;
     assert_no_forbidden_transitive("kaap-render", FORBIDDEN_FOR_RENDER, &pkg_names, &graph)?;
+    assert_no_forbidden_transitive(
+        "kaap-provider-imap",
+        FORBIDDEN_FOR_IMAP_ADAPTER,
+        &pkg_names,
+        &graph,
+    )?;
 
     Ok(())
 }

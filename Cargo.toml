@@ -5,10 +5,12 @@ members = [
     "crates/kaap-core",
     "crates/kaap-store",
     "crates/kaap-provider",
+    "crates/kaap-provider-imap",
     "crates/kaap-secrets",
     "crates/kaap-render",
     "crates/kaap-ui",
     "apps/kaap-desktop",
+    "apps/kaap-cli",
     "xtask",
 ]
 
@@ -24,6 +26,7 @@ kaap-domain = { path = "crates/kaap-domain" }
 kaap-core = { path = "crates/kaap-core" }
 kaap-store = { path = "crates/kaap-store" }
 kaap-provider = { path = "crates/kaap-provider" }
+kaap-provider-imap = { path = "crates/kaap-provider-imap" }
 kaap-secrets = { path = "crates/kaap-secrets" }
 kaap-render = { path = "crates/kaap-render" }
 kaap-ui = { path = "crates/kaap-ui" }
@@ -46,17 +49,31 @@ data-url = "0.3.2"
 # Storage and OS secrets
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 keyring = "4.2.0"
+directories = "6.0.0"
+rand = "0.9.5"
 secrecy = "0.10.3"
 zeroize = "1.9.2"
 
 # Async runtime, errors, IDs, logging, tooling
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 thiserror = "2.0.21"
 anyhow = "1.0.105"
 uuid = { version = "1.29.3", features = ["v7"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 cargo_metadata = "0.23.1"
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+futures-util = "0.3.34"
+
+# IMAP adapter and dev CLI
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+imap-proto = "0.17.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+rustls-pki-types = "1.16.0"
+clap = { version = "4.6.10", features = ["derive"] }
+rpassword = "7.5.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

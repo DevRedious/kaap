@@ -1,0 +1,29 @@
+[package]
+name = "kaap-provider-imap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-imap = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+imap-proto = { workspace = true }
+kaap-core = { workspace = true }
+kaap-domain = { workspace = true }
+kaap-provider = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+kaap-store = { workspace = true }
+
+[lints]
+workspace = true

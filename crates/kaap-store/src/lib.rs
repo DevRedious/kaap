@@ -6,22 +6,27 @@
 //! database calls on `tokio::task::spawn_blocking`.
 //!
 //! Allowed dependencies:
-//! `kaap-core`, `kaap-domain`, `kaap-provider`, `rusqlite`, `secrecy`, `thiserror`,
-//! `tokio`, `tracing`, `uuid`, `zeroize`.
+//! `directories`, `kaap-core`, `kaap-domain`, `kaap-provider`, `rand`,
+//! `rusqlite`, `secrecy`, `thiserror`, `tokio`, `tracing`, `uuid`, `zeroize`.
 //!
 //! Forbidden imports:
 //! Must never import UI crates (`kaap-ui`, `dioxus`, `blitz-*`), mail rendering
 //! (`kaap-render`), secret keyring backends (`keyring`), or network protocol crates.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kaap_core::{CoreError, CoreFuture, ExposeSecret, MailStore, SecretString};
+use directories::ProjectDirs;
+use kaap_core::{CoreError, CoreFuture, ExposeSecret, MailStore, SecretStore, SecretString};
 use kaap_domain::{
     Account, AccountId, Folder, FolderId, FolderRole, MailAddress, MessageFlags, MessageId,
     MessageSummary, ProviderKind, ThreadId, Timestamp,
 };
-use kaap_provider::{SyncCursor, SyncDelta};
+use kaap_provider::{
+    ImapEndpoint, ImapMessageId, ImapTlsMode, RemoteMessageId, SyncCursor, SyncDelta,
+};
+use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -50,6 +55,18 @@ pub enum StoreError {
         /// Highest migration version known to this build.
         max_supported: u32,
     },
+
+    /// Operating system data directory could not be resolved.
+    #[error("failed to resolve OS application data directory")]
+    DataDirUnavailable,
+
+    /// Filesystem I/O failure preparing the local profile directory.
+    #[error("filesystem error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// Secret store error while retrieving or storing the `SQLCipher` master key.
+    #[error("secret store error: {0}")]
+    SecretStore(String),
 }
 
 struct Migration {
@@ -57,74 +74,162 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: "CREATE TABLE IF NOT EXISTS accounts (
-            id TEXT PRIMARY KEY,
-            display_name TEXT NOT NULL,
-            address TEXT NOT NULL,
-            address_display_name TEXT,
-            provider TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS folders (
-            id TEXT PRIMARY KEY,
-            account_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            role TEXT NOT NULL,
-            unread_count INTEGER NOT NULL,
-            total_count INTEGER NOT NULL,
-            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS messages (
-            id TEXT PRIMARY KEY,
-            account_id TEXT NOT NULL,
-            folder_id TEXT NOT NULL,
-            thread_id TEXT,
-            from_address TEXT NOT NULL,
-            from_display_name TEXT,
-            subject TEXT NOT NULL,
-            preview TEXT NOT NULL,
-            received_at INTEGER NOT NULL,
-            flag_seen INTEGER NOT NULL,
-            flag_flagged INTEGER NOT NULL,
-            flag_answered INTEGER NOT NULL,
-            flag_draft INTEGER NOT NULL,
-            has_attachments INTEGER NOT NULL,
-            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-            FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_messages_folder_received
-            ON messages(folder_id, received_at DESC);
-        CREATE TABLE IF NOT EXISTS message_recipients (
-            message_id TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
-            position INTEGER NOT NULL,
-            address TEXT NOT NULL,
-            display_name TEXT,
-            PRIMARY KEY(message_id, kind, position),
-            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS raw_messages (
-            message_id TEXT PRIMARY KEY,
-            raw_mime BLOB NOT NULL,
-            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-        );
-        CREATE TABLE IF NOT EXISTS sync_cursors (
-            account_id TEXT PRIMARY KEY,
-            token TEXT NOT NULL,
-            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-            message_id UNINDEXED,
-            subject,
-            body_text
-        );
-        CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
-        AFTER DELETE ON messages
-        BEGIN
-            DELETE FROM messages_fts WHERE message_id = OLD.id;
-        END;",
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: "CREATE TABLE IF NOT EXISTS accounts (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                address TEXT NOT NULL,
+                address_display_name TEXT,
+                provider TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS folders (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                unread_count INTEGER NOT NULL,
+                total_count INTEGER NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                folder_id TEXT NOT NULL,
+                thread_id TEXT,
+                from_address TEXT NOT NULL,
+                from_display_name TEXT,
+                subject TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                received_at INTEGER NOT NULL,
+                flag_seen INTEGER NOT NULL,
+                flag_flagged INTEGER NOT NULL,
+                flag_answered INTEGER NOT NULL,
+                flag_draft INTEGER NOT NULL,
+                has_attachments INTEGER NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_folder_received
+                ON messages(folder_id, received_at DESC);
+            CREATE TABLE IF NOT EXISTS message_recipients (
+                message_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
+                position INTEGER NOT NULL,
+                address TEXT NOT NULL,
+                display_name TEXT,
+                PRIMARY KEY(message_id, kind, position),
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS raw_messages (
+                message_id TEXT PRIMARY KEY,
+                raw_mime BLOB NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS sync_cursors (
+                account_id TEXT PRIMARY KEY,
+                token TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                message_id UNINDEXED,
+                subject,
+                body_text
+            );
+            CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
+            AFTER DELETE ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE message_id = OLD.id;
+            END;",
+    },
+    Migration {
+        version: 2,
+        sql: "CREATE TABLE IF NOT EXISTS imap_endpoints (
+                account_id TEXT PRIMARY KEY,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                tls_mode TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS message_remote_ids (
+                message_id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                remote_scope TEXT NOT NULL,
+                remote_key TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+                UNIQUE(account_id, provider, remote_scope, remote_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_account_received
+                ON messages(account_id, received_at DESC);",
+    },
+];
+
+const MASTER_KEY_KIND: &str = "sqlcipher_master_key";
+
+/// Resolves the OS-appropriate database file path for the default KAAP profile.
+///
+/// # Errors
+/// Returns [`StoreError::DataDirUnavailable`] if the platform local data directory
+/// cannot be determined.
+pub fn default_profile_db_path() -> Result<PathBuf, StoreError> {
+    let dirs = ProjectDirs::from("fr", "kaap", "kaap").ok_or(StoreError::DataDirUnavailable)?;
+    Ok(dirs.data_local_dir().join("kaap.db"))
+}
+
+/// Opens or initializes the encrypted profile store in the OS application data directory,
+/// generating and persisting a random `SQLCipher` master key on first launch.
+///
+/// # Errors
+/// Returns [`StoreError`] if resolving the data path, accessing `secrets`, or opening/migrating
+/// `SQLCipher` fails.
+pub async fn open_or_init_profile_store(
+    secrets: &dyn SecretStore,
+) -> Result<SqliteStore, StoreError> {
+    let db_path = default_profile_db_path()?;
+    open_or_init_profile_store_at(&db_path, secrets).await
+}
+
+/// Opens or initializes an encrypted profile store at an explicit `db_path` using `secrets`.
+///
+/// # Errors
+/// Returns [`StoreError`] if directory creation, keyring read/write, or `SQLCipher` initialization fails.
+pub async fn open_or_init_profile_store_at(
+    db_path: &Path,
+    secrets: &dyn SecretStore,
+) -> Result<SqliteStore, StoreError> {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let profile_id = AccountId::from_uuid(Uuid::nil());
+    let key = if let Some(existing) = secrets
+        .get_secret(profile_id, MASTER_KEY_KIND)
+        .await
+        .map_err(|err| StoreError::SecretStore(err.to_string()))?
+    {
+        existing
+    } else {
+        let mut raw = Zeroizing::new([0_u8; 32]);
+        rand::rng().fill(&mut *raw);
+        let mut hex = Zeroizing::new(String::with_capacity(64));
+        for byte in *raw {
+            let _ = write!(&mut *hex, "{byte:02x}");
+        }
+        let generated = SecretString::from(std::mem::take(&mut *hex));
+        secrets
+            .set_secret(profile_id, MASTER_KEY_KIND, &generated)
+            .await
+            .map_err(|err| StoreError::SecretStore(err.to_string()))?;
+        generated
+    };
+
+    SqliteStore::open_encrypted(db_path, &key)
+}
 
 /// Encrypted local mail store backed by `SQLite` + `FTS5` + `SQLCipher`.
 #[derive(Debug, Clone)]
@@ -299,6 +404,100 @@ fn upsert_folder_tx(tx: &Transaction<'_>, folder: &Folder) -> Result<(), CoreErr
     Ok(())
 }
 
+fn upsert_message_summary_tx(
+    tx: &Transaction<'_>,
+    summary: &MessageSummary,
+) -> Result<(), CoreError> {
+    let msg_id = summary.id.to_string();
+    let thread_id = summary.thread_id.map(|id| id.to_string());
+    tx.execute(
+        "INSERT INTO messages (
+             id, account_id, folder_id, thread_id, from_address, from_display_name,
+             subject, preview, received_at, flag_seen, flag_flagged, flag_answered,
+             flag_draft, has_attachments
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(id) DO UPDATE SET
+             account_id = excluded.account_id,
+             folder_id = excluded.folder_id,
+             thread_id = excluded.thread_id,
+             from_address = excluded.from_address,
+             from_display_name = excluded.from_display_name,
+             subject = excluded.subject,
+             preview = excluded.preview,
+             received_at = excluded.received_at,
+             flag_seen = excluded.flag_seen,
+             flag_flagged = excluded.flag_flagged,
+             flag_answered = excluded.flag_answered,
+             flag_draft = excluded.flag_draft,
+             has_attachments = excluded.has_attachments",
+        params![
+            msg_id,
+            summary.account_id.to_string(),
+            summary.folder_id.to_string(),
+            thread_id,
+            summary.from.as_str(),
+            summary.from.display_name(),
+            summary.subject,
+            summary.preview,
+            summary.received_at.as_millis(),
+            i64::from(summary.flags.seen),
+            i64::from(summary.flags.flagged),
+            i64::from(summary.flags.answered),
+            i64::from(summary.flags.draft),
+            i64::from(summary.has_attachments),
+        ],
+    )
+    .map_err(storage_err)?;
+
+    tx.execute(
+        "DELETE FROM message_recipients WHERE message_id = ?1",
+        [&msg_id],
+    )
+    .map_err(storage_err)?;
+
+    for (kind, recipients) in [("to", &summary.to), ("cc", &summary.cc)] {
+        for (pos, recipient) in recipients.iter().enumerate() {
+            let pos_i64 = i64::try_from(pos).map_err(storage_err)?;
+            tx.execute(
+                "INSERT INTO message_recipients (message_id, kind, position, address, display_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    &msg_id,
+                    kind,
+                    pos_i64,
+                    recipient.as_str(),
+                    recipient.display_name(),
+                ],
+            )
+            .map_err(storage_err)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn decode_remote_id(provider: &str, scope: &str, key: &str) -> Result<RemoteMessageId, CoreError> {
+    match provider {
+        "imap" => {
+            let Some((mailbox, validity_str)) = scope.rsplit_once(':') else {
+                return Err(CoreError::Storage(format!(
+                    "invalid IMAP remote scope: {scope}"
+                )));
+            };
+            let uid_validity: u32 = validity_str.parse().map_err(storage_err)?;
+            let uid: u32 = key.parse().map_err(storage_err)?;
+            Ok(RemoteMessageId::Imap(ImapMessageId {
+                mailbox: mailbox.to_string(),
+                uid_validity,
+                uid,
+            }))
+        }
+        other => Err(CoreError::Storage(format!(
+            "unsupported remote provider slug: {other}"
+        ))),
+    }
+}
+
 fn decode_account_row(row: &rusqlite::Row<'_>) -> Result<Account, CoreError> {
     let id_str: String = row.get(0).map_err(storage_err)?;
     let display_name: String = row.get(1).map_err(storage_err)?;
@@ -438,19 +637,60 @@ impl MailStore for SqliteStore {
         Box::pin(async move {
             self.run_blocking(move |conn| {
                 let tx = conn.transaction().map_err(storage_err)?;
-                tx.execute(
-                    "INSERT INTO sync_cursors (account_id, token) VALUES (?1, ?2)
-                     ON CONFLICT(account_id) DO UPDATE SET token = excluded.token",
-                    [
-                        delta.next_cursor.account_id.to_string(),
-                        delta.next_cursor.token.clone(),
-                    ],
-                )
-                .map_err(storage_err)?;
 
                 for folder in &delta.updated_folders {
                     upsert_folder_tx(&tx, folder)?;
                 }
+
+                for reset_folder in &delta.resynced_folders {
+                    tx.execute(
+                        "DELETE FROM messages WHERE folder_id = ?1",
+                        [reset_folder.to_string()],
+                    )
+                    .map_err(storage_err)?;
+                }
+
+                for synced in &delta.updated_messages {
+                    let (provider_slug, scope, remote_key) = synced.remote_id.storage_tuple();
+                    let existing_id: Option<String> = tx
+                        .query_row(
+                            "SELECT message_id
+                             FROM message_remote_ids
+                             WHERE account_id = ?1 AND provider = ?2 AND remote_scope = ?3 AND remote_key = ?4",
+                            params![
+                                synced.summary.account_id.to_string(),
+                                provider_slug,
+                                &scope,
+                                &remote_key,
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(storage_err)?;
+
+                    let mut effective_summary = synced.summary.clone();
+                    if let Some(existing_str) = existing_id {
+                        effective_summary.id = MessageId::from_uuid(parse_uuid(&existing_str)?);
+                    }
+
+                    upsert_message_summary_tx(&tx, &effective_summary)?;
+
+                    tx.execute(
+                        "INSERT INTO message_remote_ids (
+                             message_id, account_id, provider, remote_scope, remote_key
+                         ) VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(account_id, provider, remote_scope, remote_key) DO NOTHING",
+                        params![
+                            effective_summary.id.to_string(),
+                            effective_summary.account_id.to_string(),
+                            provider_slug,
+                            scope,
+                            remote_key,
+                        ],
+                    )
+                    .map_err(storage_err)?;
+                }
+
                 for deleted_id in &delta.deleted_messages {
                     tx.execute(
                         "DELETE FROM messages WHERE id = ?1",
@@ -473,6 +713,16 @@ impl MailStore for SqliteStore {
                     )
                     .map_err(storage_err)?;
                 }
+
+                tx.execute(
+                    "INSERT INTO sync_cursors (account_id, token) VALUES (?1, ?2)
+                     ON CONFLICT(account_id) DO UPDATE SET token = excluded.token",
+                    [
+                        delta.next_cursor.account_id.to_string(),
+                        delta.next_cursor.token.clone(),
+                    ],
+                )
+                .map_err(storage_err)?;
 
                 tx.commit().map_err(storage_err)?;
                 Ok(())
@@ -600,6 +850,58 @@ impl MailStore for SqliteStore {
         })
     }
 
+    fn upsert_imap_endpoint<'a>(&'a self, endpoint: &'a ImapEndpoint) -> CoreFuture<'a, ()> {
+        let endpoint = endpoint.clone();
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                conn.execute(
+                    "INSERT INTO imap_endpoints (account_id, host, port, tls_mode)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(account_id) DO UPDATE SET
+                         host = excluded.host,
+                         port = excluded.port,
+                         tls_mode = excluded.tls_mode",
+                    params![
+                        endpoint.account_id.to_string(),
+                        endpoint.host,
+                        i64::from(endpoint.port),
+                        endpoint.tls_mode.as_str(),
+                    ],
+                )
+                .map_err(storage_err)?;
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    fn get_imap_endpoint(&self, account_id: AccountId) -> CoreFuture<'_, Option<ImapEndpoint>> {
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                let row: Option<(String, i64, String)> = conn
+                    .query_row(
+                        "SELECT host, port, tls_mode FROM imap_endpoints WHERE account_id = ?1",
+                        [account_id.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(storage_err)?;
+                let Some((host, port_raw, tls_str)) = row else {
+                    return Ok(None);
+                };
+                let port = u16::try_from(port_raw).map_err(storage_err)?;
+                let tls_mode = ImapTlsMode::parse(&tls_str)?;
+                Ok(Some(ImapEndpoint {
+                    account_id,
+                    host,
+                    port,
+                    tls_mode,
+                }))
+            })
+            .await
+        })
+    }
+
     fn list_messages(
         &self,
         folder_id: FolderId,
@@ -636,6 +938,42 @@ impl MailStore for SqliteStore {
         })
     }
 
+    fn list_account_messages(
+        &self,
+        account_id: AccountId,
+        limit: u32,
+        offset: u32,
+    ) -> CoreFuture<'_, Vec<MessageSummary>> {
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, account_id, folder_id, thread_id, from_address, from_display_name,
+                                subject, preview, received_at, flag_seen, flag_flagged,
+                                flag_answered, flag_draft, has_attachments
+                         FROM messages
+                         WHERE account_id = ?1
+                         ORDER BY received_at DESC
+                         LIMIT ?2 OFFSET ?3",
+                    )
+                    .map_err(storage_err)?;
+                let mut rows = stmt
+                    .query(params![
+                        account_id.to_string(),
+                        i64::from(limit),
+                        i64::from(offset)
+                    ])
+                    .map_err(storage_err)?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().map_err(storage_err)? {
+                    out.push(decode_message_row(conn, row)?);
+                }
+                Ok(out)
+            })
+            .await
+        })
+    }
+
     fn get_message_summary(&self, message_id: MessageId) -> CoreFuture<'_, Option<MessageSummary>> {
         Box::pin(async move {
             self.run_blocking(move |conn| {
@@ -658,76 +996,31 @@ impl MailStore for SqliteStore {
         })
     }
 
+    fn get_remote_id(&self, message_id: MessageId) -> CoreFuture<'_, Option<RemoteMessageId>> {
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                let row: Option<(String, String, String)> = conn
+                    .query_row(
+                        "SELECT provider, remote_scope, remote_key
+                         FROM message_remote_ids WHERE message_id = ?1",
+                        [message_id.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(storage_err)?;
+                row.map(|(provider, scope, key)| decode_remote_id(&provider, &scope, &key))
+                    .transpose()
+            })
+            .await
+        })
+    }
+
     fn upsert_message_summary<'a>(&'a self, summary: &'a MessageSummary) -> CoreFuture<'a, ()> {
         let summary = summary.clone();
         Box::pin(async move {
             self.run_blocking(move |conn| {
                 let tx = conn.transaction().map_err(storage_err)?;
-                let msg_id = summary.id.to_string();
-                let thread_id = summary.thread_id.map(|id| id.to_string());
-                tx.execute(
-                    "INSERT INTO messages (
-                         id, account_id, folder_id, thread_id, from_address, from_display_name,
-                         subject, preview, received_at, flag_seen, flag_flagged, flag_answered,
-                         flag_draft, has_attachments
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-                     ON CONFLICT(id) DO UPDATE SET
-                         account_id = excluded.account_id,
-                         folder_id = excluded.folder_id,
-                         thread_id = excluded.thread_id,
-                         from_address = excluded.from_address,
-                         from_display_name = excluded.from_display_name,
-                         subject = excluded.subject,
-                         preview = excluded.preview,
-                         received_at = excluded.received_at,
-                         flag_seen = excluded.flag_seen,
-                         flag_flagged = excluded.flag_flagged,
-                         flag_answered = excluded.flag_answered,
-                         flag_draft = excluded.flag_draft,
-                         has_attachments = excluded.has_attachments",
-                    params![
-                        msg_id,
-                        summary.account_id.to_string(),
-                        summary.folder_id.to_string(),
-                        thread_id,
-                        summary.from.as_str(),
-                        summary.from.display_name(),
-                        summary.subject,
-                        summary.preview,
-                        summary.received_at.as_millis(),
-                        i64::from(summary.flags.seen),
-                        i64::from(summary.flags.flagged),
-                        i64::from(summary.flags.answered),
-                        i64::from(summary.flags.draft),
-                        i64::from(summary.has_attachments),
-                    ],
-                )
-                .map_err(storage_err)?;
-
-                tx.execute(
-                    "DELETE FROM message_recipients WHERE message_id = ?1",
-                    [&msg_id],
-                )
-                .map_err(storage_err)?;
-
-                for (kind, recipients) in [("to", &summary.to), ("cc", &summary.cc)] {
-                    for (pos, recipient) in recipients.iter().enumerate() {
-                        let pos_i64 = i64::try_from(pos).map_err(storage_err)?;
-                        tx.execute(
-                            "INSERT INTO message_recipients (message_id, kind, position, address, display_name)
-                             VALUES (?1, ?2, ?3, ?4, ?5)",
-                            params![
-                                &msg_id,
-                                kind,
-                                pos_i64,
-                                recipient.as_str(),
-                                recipient.display_name(),
-                            ],
-                        )
-                        .map_err(storage_err)?;
-                    }
-                }
-
+                upsert_message_summary_tx(&tx, &summary)?;
                 tx.commit().map_err(storage_err)?;
                 Ok(())
             })
@@ -774,6 +1067,8 @@ impl MailStore for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaap_provider::SyncedMessage;
+    use std::collections::HashMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -974,6 +1269,7 @@ mod tests {
                 folder_id: Some(folder_id),
                 token: "uid:10".to_string(),
             },
+            resynced_folders: Vec::new(),
             updated_messages: Vec::new(),
             deleted_messages: vec![msg_id],
             flag_changes: Vec::new(),
@@ -1052,6 +1348,7 @@ mod tests {
                 folder_id: None,
                 token: "history:123".to_string(),
             },
+            resynced_folders: Vec::new(),
             updated_messages: Vec::new(),
             deleted_messages: Vec::new(),
             flag_changes: Vec::new(),
@@ -1094,7 +1391,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 1);
+            assert_eq!(version, 2);
         }
 
         // Re-opening at the latest version is idempotent and preserves user_version.
@@ -1106,7 +1403,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 1);
+            assert_eq!(version, 2);
 
             store
                 .run_blocking(|conn| {
@@ -1121,11 +1418,288 @@ mod tests {
             err,
             Err(StoreError::UnsupportedSchemaVersion {
                 current: 999,
-                max_supported: 1
+                max_supported: 2
             })
         ));
 
         let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_apply_sync_delta_is_idempotent() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-idempotent-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let account = Account::new(
+            account_id,
+            "IMAP Account",
+            MailAddress::parse("user@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "INBOX", FolderRole::Inbox, 1, 1)?;
+
+        let first_id = MessageId::new();
+        let remote = RemoteMessageId::Imap(ImapMessageId {
+            mailbox: "INBOX".to_string(),
+            uid_validity: 100,
+            uid: 55,
+        });
+        let delta1 = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "imap:v1:100:55".to_string(),
+            },
+            resynced_folders: Vec::new(),
+            updated_messages: vec![SyncedMessage {
+                remote_id: remote.clone(),
+                summary: MessageSummary {
+                    id: first_id,
+                    account_id,
+                    folder_id,
+                    thread_id: None,
+                    from: MailAddress::parse("sender@example.org", None)?,
+                    to: vec![MailAddress::parse("user@example.org", None)?],
+                    cc: Vec::new(),
+                    subject: "First pass".to_string(),
+                    preview: String::new(),
+                    received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+                    flags: MessageFlags::default(),
+                    has_attachments: false,
+                },
+            }],
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: std::slice::from_ref(&folder).to_vec(),
+        };
+        store.apply_sync_delta(&delta1).await?;
+
+        // Re-running with a new generated MessageId but the same remote identity must not duplicate.
+        let delta2 = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "imap:v1:100:55".to_string(),
+            },
+            resynced_folders: Vec::new(),
+            updated_messages: vec![SyncedMessage {
+                remote_id: remote.clone(),
+                summary: MessageSummary {
+                    id: MessageId::new(),
+                    account_id,
+                    folder_id,
+                    thread_id: None,
+                    from: MailAddress::parse("sender@example.org", None)?,
+                    to: vec![MailAddress::parse("user@example.org", None)?],
+                    cc: Vec::new(),
+                    subject: "Updated pass".to_string(),
+                    preview: String::new(),
+                    received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+                    flags: MessageFlags {
+                        seen: true,
+                        ..MessageFlags::default()
+                    },
+                    has_attachments: false,
+                },
+            }],
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta2).await?;
+
+        let listed = store.list_account_messages(account_id, 20, 0).await?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, first_id);
+        assert_eq!(listed[0].subject, "Updated pass");
+        assert!(listed[0].flags.seen);
+        assert_eq!(store.get_remote_id(first_id).await?, Some(remote));
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_resets_folder_on_uidvalidity_resync()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-resync-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let account = Account::new(
+            account_id,
+            "IMAP Account",
+            MailAddress::parse("resync@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "INBOX", FolderRole::Inbox, 1, 1)?;
+
+        let old_id = MessageId::new();
+        let delta_old = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "imap:v1:100:55".to_string(),
+            },
+            resynced_folders: Vec::new(),
+            updated_messages: vec![SyncedMessage {
+                remote_id: RemoteMessageId::Imap(ImapMessageId {
+                    mailbox: "INBOX".to_string(),
+                    uid_validity: 100,
+                    uid: 55,
+                }),
+                summary: MessageSummary {
+                    id: old_id,
+                    account_id,
+                    folder_id,
+                    thread_id: None,
+                    from: MailAddress::parse("old@example.org", None)?,
+                    to: vec![MailAddress::parse("resync@example.org", None)?],
+                    cc: Vec::new(),
+                    subject: "Old epoch".to_string(),
+                    preview: String::new(),
+                    received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+                    flags: MessageFlags::default(),
+                    has_attachments: false,
+                },
+            }],
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: std::slice::from_ref(&folder).to_vec(),
+        };
+        store.apply_sync_delta(&delta_old).await?;
+
+        let new_id = MessageId::new();
+        let delta_reset = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "imap:v1:200:1".to_string(),
+            },
+            resynced_folders: vec![folder_id],
+            updated_messages: vec![SyncedMessage {
+                remote_id: RemoteMessageId::Imap(ImapMessageId {
+                    mailbox: "INBOX".to_string(),
+                    uid_validity: 200,
+                    uid: 1,
+                }),
+                summary: MessageSummary {
+                    id: new_id,
+                    account_id,
+                    folder_id,
+                    thread_id: None,
+                    from: MailAddress::parse("new@example.org", None)?,
+                    to: vec![MailAddress::parse("resync@example.org", None)?],
+                    cc: Vec::new(),
+                    subject: "New epoch".to_string(),
+                    preview: String::new(),
+                    received_at: Timestamp::from_unix_millis(1_700_000_010_000)?,
+                    flags: MessageFlags::default(),
+                    has_attachments: false,
+                },
+            }],
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta_reset).await?;
+
+        let after_reset = store.list_messages(folder_id, 20, 0).await?;
+        assert_eq!(after_reset.len(), 1);
+        assert_eq!(after_reset[0].id, new_id);
+        assert!(store.get_message_summary(old_id).await?.is_none());
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct TestSecretStore {
+        entries: Mutex<HashMap<(AccountId, String), String>>,
+    }
+
+    impl SecretStore for TestSecretStore {
+        fn get_secret<'a>(
+            &'a self,
+            account_id: AccountId,
+            kind: &'a str,
+        ) -> CoreFuture<'a, Option<SecretString>> {
+            Box::pin(async move {
+                let guard = self
+                    .entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?;
+                Ok(guard
+                    .get(&(account_id, kind.to_string()))
+                    .map(|val| SecretString::from(val.as_str())))
+            })
+        }
+
+        fn set_secret<'a>(
+            &'a self,
+            account_id: AccountId,
+            kind: &'a str,
+            value: &'a SecretString,
+        ) -> CoreFuture<'a, ()> {
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
+                    .insert(
+                        (account_id, kind.to_string()),
+                        value.expose_secret().to_string(),
+                    );
+                Ok(())
+            })
+        }
+
+        fn delete_secret<'a>(&'a self, account_id: AccountId, kind: &'a str) -> CoreFuture<'a, ()> {
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
+                    .remove(&(account_id, kind.to_string()));
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn open_or_init_profile_store_at_generates_and_reuses_master_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-profile-bootstrap-{nonce}/kaap.db"));
+        let secrets = TestSecretStore::default();
+
+        {
+            let store = open_or_init_profile_store_at(&db_path, &secrets).await?;
+            let account = Account::new(
+                AccountId::new(),
+                "Bootstrap",
+                MailAddress::parse("boot@example.org", None)?,
+                ProviderKind::Imap,
+            )?;
+            store.upsert_account(&account).await?;
+        }
+
+        // Second open reuses the generated key stored in SecretStore and reads persisted data.
+        let reopened = open_or_init_profile_store_at(&db_path, &secrets).await?;
+        assert_eq!(reopened.list_accounts().await?.len(), 1);
+
+        if let Some(dir) = db_path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Ok(())
     }
 }

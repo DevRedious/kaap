@@ -6,9 +6,9 @@ KAAP suit une architecture hexagonale (Ports et Adaptateurs). Le cœur applicati
 
 L'espace de travail Rust est découpé autour d'un noyau pur, d'un pipeline de rendu email isolé et de crates adaptateurs spécialisés :
 
-- `kaap-domain` : entités métier (`AccountId`, `MessageId`, `FolderId`, `MailAddress`), règles métier et erreurs typées du domaine. Aucune dépendance I/O, base de données, réseau, runtime asynchrone ou UI.
-- `kaap-provider` : trait commun des fournisseurs (`ProviderAdapter`) et types de synchronisation (`SyncCursor`, `SyncDelta`, `ProviderCapabilities`, `ProviderError`).
-- `kaap-core` : cas d'usage applicatifs (`SyncService`, file d'actions en attente, recherche) et définition des **ports** (traits asynchrones `MailStore`, `SecretStore`) vers l'extérieur.
+- `kaap-domain` : entités métier (`AccountId`, `MessageId`, `FolderId`, `ThreadId`, `AttachmentId`, `Account`, `Folder`, `MessageSummary`, `AttachmentMeta`, `MailAddress`, `Timestamp`), règles métier et erreurs typées du domaine. Aucune dépendance I/O, base de données, réseau, runtime asynchrone ou UI.
+- `kaap-provider` : trait commun des fournisseurs (`ProviderAdapter`) et types de synchronisation (`SyncCursor`, `SyncDelta`, `FlagChange`, `MailMutation`, `ProviderCapabilities`, `ProviderError`).
+- `kaap-core` : cas d'usage applicatifs (`SyncService`, `OutboxService`, recherche) et définition des **ports** (traits asynchrones `MailStore`, `OutboxStore`, `SearchIndex`, `SecretStore`, et horloge `Clock`) vers l'extérieur.
 - `kaap-store` : adaptateur de persistance locale sur SQLite, FTS5 et SQLCipher (`rusqlite` avec `bundled-sqlcipher-vendored-openssl`).
 - `kaap-secrets` : port et adaptateur de stockage des mots de passe, jetons OAuth et clé SQLCipher via le trousseau OS (`keyring`), complété en v0.2 par un coffre chiffré optionnel (`Argon2id` + `ChaCha20-Poly1305`).
 - `kaap-render` : pipeline autonome de préparation et de rendu des emails (`mail-parser`, résolution `cid:` vers `data:`, assainissement `ammonia` + `cssparser`, normalisation Blitz, polices de repli `Arimo`/`Tinos`/`Cousine` embarquées, `LocalOnlyNetProvider`, construction `HtmlDocument::from_html`). Ne dépend d'aucun crate UI (`kaap-ui`, `dioxus`, `dioxus-native`, `blitz-shell`).
@@ -60,9 +60,12 @@ Voir aussi [DEPENDENCIES.md](DEPENDENCIES.md) pour la matrice exacte des version
 
 Les frontières entre `kaap-core` et les adaptateurs sortants s'appuient sur les traits suivants :
 
-1. **Port de stockage (`MailStore`)** : persistance transactionnelle des comptes, dossiers, messages, pièces jointes, index de recherche plein texte FTS5, curseurs de synchronisation et file d'actions en attente.
-2. **Port fournisseur (`ProviderAdapter` dans `kaap-provider`)** : capacités du protocole, vérification d'authentification, récupération incrémentale des deltas ou UIDs, téléchargement d'un corps de message ou d'une pièce jointe à la demande, soumission d'un message sortant et application de mutations.
-3. **Port secrets (`SecretStore`)** : lecture, écriture et suppression d'un secret identifié par un compte et un type de jeton, sans jamais exposer le secret dans le stockage SQLite.
+1. **Port de stockage principal (`MailStore`)** : persistance transactionnelle des comptes (`Account`), dossiers (`Folder`), résumés de messages paginés (`MessageSummary`), MIME brut (`Vec<u8>`) et curseurs de synchronisation (`SyncCursor`).
+2. **Port de file d'actions hors ligne (`OutboxStore`)** : gestion durable de la file `pending_actions` via `enqueue(PendingAction)`, `next_due(now)`, `mark_done`, `mark_failed`, `mark_paused_auth` et `reschedule(id, next_attempt_at)` pour piloter le service `OutboxService`.
+3. **Port d'indexation et de recherche (`SearchIndex`)** : recherche plein texte locale par compte (`search(account_id, query, limit) -> Vec<MessageId>`), découpée du stockage relationnel pour isoler les requêtes FTS5.
+4. **Port d'horloge (`Clock`)** : fourniture déterministe de l'instant courant (`now() -> Timestamp` en millisecondes Unix UTC) afin de tester sans délai ni aléa les politiques de backoff exponentiel de `OutboxService`.
+5. **Port fournisseur (`ProviderAdapter` dans `kaap-provider`)** : capacités du protocole, vérification d'authentification (`verify_auth`), listage des dossiers (`list_folders`), synchronisation incrémentale (`sync_incremental`), téléchargement du MIME brut à la demande (`fetch_message_raw`), soumission d'un message sortant (`send_message`) et application de mutations (`apply_mutation`).
+6. **Port secrets (`SecretStore`)** : lecture, écriture et suppression d'un secret identifié par un compte et un type de jeton, sans jamais exposer le secret dans le stockage SQLite.
 
 Les adaptateurs fournissent l'implémentation concrète de ces traits. Pour les tests unitaires et d'intégration du cœur, des doublures de test en mémoire peuvent implémenter ces traits uniquement dans les modules `#[cfg(test)]`, sans jamais simuler du réseau en production. L'outil `xtask` (`cargo run -p xtask -- check-arch`) vérifie automatiquement via `cargo_metadata` que `kaap-domain` n'importe aucune dépendance I/O/UI et que `kaap-render` ne dépend d'aucun crate UI.
 

@@ -7,20 +7,23 @@ KAAP suit une architecture hexagonale (Ports et Adaptateurs). Le cœur applicati
 L'espace de travail Rust est découpé autour d'un noyau pur, d'un pipeline de rendu email isolé et de crates adaptateurs spécialisés :
 
 - `kaap-domain` : entités métier (`AccountId`, `MessageId`, `FolderId`, `ThreadId`, `AttachmentId`, `Account`, `Folder`, `MessageSummary`, `AttachmentMeta`, `MailAddress`, `Timestamp`), règles métier et erreurs typées du domaine. Aucune dépendance I/O, base de données, réseau, runtime asynchrone ou UI.
-- `kaap-provider` : trait commun des fournisseurs (`ProviderAdapter`) et types de synchronisation (`SyncCursor`, `SyncDelta`, `FlagChange`, `MailMutation`, `ProviderCapabilities`, `ProviderError`).
+- `kaap-provider` : trait commun des fournisseurs (`ProviderAdapter`), endpoint IMAP (`ImapEndpoint`, `ImapTlsMode`), curseurs (`ImapCursor`) et types de synchronisation (`SyncCursor`, `SyncDelta`, `SyncedMessage`, `RemoteMessageId`, `FlagChange`, `MailMutation`, `ProviderCapabilities`, `ProviderError`).
 - `kaap-core` : cas d'usage applicatifs (`SyncService`, `OutboxService`, recherche) et définition des **ports** (traits asynchrones `MailStore`, `OutboxStore`, `SearchIndex`, `SecretStore`, et horloge `Clock`) vers l'extérieur.
-- `kaap-store` : adaptateur de persistance locale sur SQLite, FTS5 et SQLCipher (`rusqlite` avec `bundled-sqlcipher-vendored-openssl`).
+- `kaap-store` : adaptateur de persistance locale sur SQLite, FTS5 et SQLCipher (`rusqlite` avec `bundled-sqlcipher-vendored-openssl`) et amorçage partagé du profil applicatif OS (`open_or_init_profile_store`, `default_profile_db_path`).
+- `kaap-provider-imap` : adaptateur fournisseur IMAP sur `async-imap`, `tokio-rustls` (`ring`) et `rustls-platform-verifier` (`IMAPS` 993 / `STARTTLS` obligatoire, mapping `SPECIAL-USE`, `ENVELOPE` et `BODYSTRUCTURE`).
 - `kaap-secrets` : port et adaptateur de stockage des mots de passe, jetons OAuth et clé SQLCipher via le trousseau OS (`keyring`), complété en v0.2 par un coffre chiffré optionnel (`Argon2id` + `ChaCha20-Poly1305`).
 - `kaap-render` : pipeline autonome de préparation et de rendu des emails (`mail-parser`, résolution `cid:` vers `data:`, assainissement `ammonia` + `cssparser`, normalisation Blitz, polices de repli `Arimo`/`Tinos`/`Cousine` embarquées, `LocalOnlyNetProvider`, construction `HtmlDocument::from_html`). Ne dépend d'aucun crate UI (`kaap-ui`, `dioxus`, `dioxus-native`, `blitz-shell`).
 - `kaap-ui` : composants d'interface partagés et thème en **Dioxus Native** (moteur Blitz, rendu Vello).
 - `apps/kaap-desktop` : binaire desktop assemblant `kaap-ui`, `kaap-render`, `kaap-core` et les adaptateurs.
+- `apps/kaap-cli` : CLI développeur assemblant `kaap-core`, `kaap-store`, `kaap-secrets` et `kaap-provider-imap` (zéro dépendance UI) pour l'ajout vérifié de compte IMAP, la synchronisation incrémentale et la lecture hors ligne.
 - `apps/mobile` : placeholder pour les futures cibles Android et iOS (v0.4).
 - `backend/relay` : placeholder pour le relais de notifications optionnel sans stockage des corps de mails (v0.6).
-- Futurs crates prévus par la feuille de route : adaptateurs fournisseurs (`kaap-provider-imap` en v0.1, `kaap-provider-gmail` en v0.2, `kaap-provider-graph` en v0.3), adaptateur entrant `kaap-mcp` (v0.5) et future crate d'IA locale `kaap-ai` (statut : planifiée, voir [ADR-0010](../adr/0010-optional-local-ai.md)).
+- Futurs crates prévus par la feuille de route : adaptateurs fournisseurs (`kaap-provider-gmail` en v0.2, `kaap-provider-graph` en v0.3), adaptateur entrant `kaap-mcp` (v0.5) et future crate d'IA locale `kaap-ai` (statut : planifiée, voir [ADR-0010](../adr/0010-optional-local-ai.md)).
 
 ```mermaid
 flowchart TD
     DESKTOP["apps/kaap-desktop"]
+    CLI["apps/kaap-cli (CLI développeur IMAP)"]
     MOBILE["apps/mobile (placeholder v0.4)"]
     UI["kaap-ui (Dioxus Native / Blitz + Vello)"]
     RENDER["kaap-render (Pipeline mail HTML sans UI)"]
@@ -36,17 +39,25 @@ flowchart TD
 
     STORE["kaap-store (SQLite + FTS5 + SQLCipher)"]
     SECRETS["kaap-secrets (Trousseau OS / Coffre v0.2)"]
+    IMAP["kaap-provider-imap (async-imap + rustls)"]
 
     DESKTOP --> UI
     DESKTOP --> RENDER
     DESKTOP --> CORE
     DESKTOP --> STORE
     DESKTOP --> SECRETS
+    CLI --> CORE
+    CLI --> STORE
+    CLI --> SECRETS
+    CLI --> IMAP
     MOBILE --> UI
     UI --> RENDER
     UI --> DOM
     RENDER --> DOM
 
+    IMAP --> CORE
+    IMAP --> PROV
+    IMAP --> DOM
     STORE --> CORE
     STORE --> PROV
     STORE --> DOM
@@ -67,7 +78,7 @@ Les frontières entre `kaap-core` et les adaptateurs sortants s'appuient sur les
 5. **Port fournisseur (`ProviderAdapter` dans `kaap-provider`)** : capacités du protocole, vérification d'authentification (`verify_auth`), listage des dossiers (`list_folders`), synchronisation incrémentale (`sync_incremental`), téléchargement du MIME brut à la demande (`fetch_message_raw`), soumission d'un message sortant (`send_message`) et application de mutations (`apply_mutation`).
 6. **Port secrets (`SecretStore`)** : lecture, écriture et suppression d'un secret identifié par un compte et un type de jeton, sans jamais exposer le secret dans le stockage SQLite.
 
-Les adaptateurs fournissent l'implémentation concrète de ces traits. Pour les tests unitaires et d'intégration du cœur, des doublures de test en mémoire peuvent implémenter ces traits uniquement dans les modules `#[cfg(test)]`, sans jamais simuler du réseau en production. L'outil `xtask` (`cargo run -p xtask -- check-arch`) vérifie automatiquement via `cargo_metadata` que `kaap-domain` n'importe aucune dépendance I/O/UI et que `kaap-render` ne dépend d'aucun crate UI.
+Les adaptateurs fournissent l'implémentation concrète de ces traits. Pour les tests unitaires et d'intégration du cœur, des doublures de test en mémoire peuvent implémenter ces traits uniquement dans les modules `#[cfg(test)]`, sans jamais simuler du réseau en production. L'outil `xtask` (`cargo run -p xtask -- check-arch`) vérifie automatiquement via `cargo_metadata` que `kaap-domain` n'importe aucune dépendance I/O/UI, que `kaap-core` et `kaap-provider` restent isolés de `kaap-provider-imap` et des crates réseau/TLS, que `kaap-provider-imap` reste indépendant du stockage/trousseau/UI et que `kaap-render` ne dépend d'aucun crate UI.
 
 ## Flux principaux
 

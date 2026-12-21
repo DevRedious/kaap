@@ -41,7 +41,90 @@ pub enum StoreError {
     /// Empty encryption key was supplied for `SQLCipher`.
     #[error("database encryption key must not be empty")]
     EmptyEncryptionKey,
+
+    /// Database schema version is newer than supported by this binary.
+    #[error("unsupported database schema version {current} (max supported: {max_supported})")]
+    UnsupportedSchemaVersion {
+        /// Version stored in `PRAGMA user_version`.
+        current: u32,
+        /// Highest migration version known to this build.
+        max_supported: u32,
+    },
 }
+
+struct Migration {
+    version: u32,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    sql: "CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            address TEXT NOT NULL,
+            address_display_name TEXT,
+            provider TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS folders (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            unread_count INTEGER NOT NULL,
+            total_count INTEGER NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            folder_id TEXT NOT NULL,
+            thread_id TEXT,
+            from_address TEXT NOT NULL,
+            from_display_name TEXT,
+            subject TEXT NOT NULL,
+            preview TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            flag_seen INTEGER NOT NULL,
+            flag_flagged INTEGER NOT NULL,
+            flag_answered INTEGER NOT NULL,
+            flag_draft INTEGER NOT NULL,
+            has_attachments INTEGER NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+            FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_folder_received
+            ON messages(folder_id, received_at DESC);
+        CREATE TABLE IF NOT EXISTS message_recipients (
+            message_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
+            position INTEGER NOT NULL,
+            address TEXT NOT NULL,
+            display_name TEXT,
+            PRIMARY KEY(message_id, kind, position),
+            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS raw_messages (
+            message_id TEXT PRIMARY KEY,
+            raw_mime BLOB NOT NULL,
+            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS sync_cursors (
+            account_id TEXT PRIMARY KEY,
+            token TEXT NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            message_id UNINDEXED,
+            subject,
+            body_text
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
+        AFTER DELETE ON messages
+        BEGIN
+            DELETE FROM messages_fts WHERE message_id = OLD.id;
+        END;",
+}];
 
 /// Encrypted local mail store backed by `SQLite` + `FTS5` + `SQLCipher`.
 #[derive(Debug, Clone)]
@@ -71,8 +154,8 @@ impl SqliteStore {
             return Err(StoreError::EmptyEncryptionKey);
         }
 
-        let conn = Self::open_connection(db_path.as_ref(), encryption_key)?;
-        Self::init_schema(&conn)?;
+        let mut conn = Self::open_connection(db_path.as_ref(), encryption_key)?;
+        Self::migrate(&mut conn)?;
         tracing::debug!("initialized encrypted SQLCipher store with shared connection");
 
         Ok(Self {
@@ -95,74 +178,31 @@ impl SqliteStore {
         Ok(conn)
     }
 
-    fn init_schema(conn: &Connection) -> Result<(), StoreError> {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY,
-                display_name TEXT NOT NULL,
-                address TEXT NOT NULL,
-                address_display_name TEXT,
-                provider TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS folders (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                role TEXT NOT NULL,
-                unread_count INTEGER NOT NULL,
-                total_count INTEGER NOT NULL,
-                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                folder_id TEXT NOT NULL,
-                thread_id TEXT,
-                from_address TEXT NOT NULL,
-                from_display_name TEXT,
-                subject TEXT NOT NULL,
-                preview TEXT NOT NULL,
-                received_at INTEGER NOT NULL,
-                flag_seen INTEGER NOT NULL,
-                flag_flagged INTEGER NOT NULL,
-                flag_answered INTEGER NOT NULL,
-                flag_draft INTEGER NOT NULL,
-                has_attachments INTEGER NOT NULL,
-                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-                FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_folder_received
-                ON messages(folder_id, received_at DESC);
-            CREATE TABLE IF NOT EXISTS message_recipients (
-                message_id TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
-                position INTEGER NOT NULL,
-                address TEXT NOT NULL,
-                display_name TEXT,
-                PRIMARY KEY(message_id, kind, position),
-                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS raw_messages (
-                message_id TEXT PRIMARY KEY,
-                raw_mime BLOB NOT NULL,
-                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS sync_cursors (
-                account_id TEXT PRIMARY KEY,
-                token TEXT NOT NULL,
-                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                message_id UNINDEXED,
-                subject,
-                body_text
-            );
-            CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
-            AFTER DELETE ON messages
-            BEGIN
-                DELETE FROM messages_fts WHERE message_id = OLD.id;
-            END;",
-        )?;
+    fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+        let current_raw: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let max_supported = MIGRATIONS.last().map_or(0, |migration| migration.version);
+        let Ok(current) = u32::try_from(current_raw) else {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                current: u32::MAX,
+                max_supported,
+            });
+        };
+
+        if current > max_supported {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                current,
+                max_supported,
+            });
+        }
+
+        for migration in MIGRATIONS {
+            if migration.version > current {
+                let tx = conn.transaction()?;
+                tx.execute_batch(migration.sql)?;
+                tx.pragma_update(None, "user_version", migration.version)?;
+                tx.commit()?;
+            }
+        }
         Ok(())
     }
 
@@ -1034,6 +1074,56 @@ mod tests {
             })
             .await?;
         assert_eq!(fts_count, 0);
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_applies_numbered_migrations_via_user_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-migrations-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let version = store
+                .run_blocking(|conn| {
+                    conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                        .map_err(storage_err)
+                })
+                .await?;
+            assert_eq!(version, 1);
+        }
+
+        // Re-opening at the latest version is idempotent and preserves user_version.
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let version = store
+                .run_blocking(|conn| {
+                    conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                        .map_err(storage_err)
+                })
+                .await?;
+            assert_eq!(version, 1);
+
+            store
+                .run_blocking(|conn| {
+                    conn.pragma_update(None, "user_version", 999_u32)
+                        .map_err(storage_err)
+                })
+                .await?;
+        }
+
+        let err = SqliteStore::open_encrypted(&db_path, &key);
+        assert!(matches!(
+            err,
+            Err(StoreError::UnsupportedSchemaVersion {
+                current: 999,
+                max_supported: 1
+            })
+        ));
 
         let _ = std::fs::remove_file(&db_path);
         Ok(())

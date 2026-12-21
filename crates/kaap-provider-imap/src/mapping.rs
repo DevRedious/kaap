@@ -272,7 +272,29 @@ fn has_non_inline_attachments(bs: &BodyStructure<'_>) -> bool {
 
 fn decode_header_bytes(bytes: &[u8]) -> String {
     let raw = String::from_utf8_lossy(bytes);
-    decode_rfc2047(raw.trim())
+    let decoded = decode_rfc2047(raw.as_ref());
+    unfold_rfc5322(&decoded).trim().to_string()
+}
+
+fn unfold_rfc5322(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            let mut lookahead = chars.clone();
+            let _ = lookahead.next();
+            if matches!(lookahead.peek(), Some(' ' | '\t')) {
+                let _ = chars.next();
+                continue;
+            }
+        } else if ch == '\n' && matches!(chars.peek(), Some(' ' | '\t')) {
+            continue;
+        }
+        out.push(ch);
+    }
+
+    out
 }
 
 /// Decodes basic RFC 2047 `=?charset?B|Q?payload?=` encoded words in UTF-8.
@@ -458,5 +480,56 @@ mod tests {
             decode_rfc2047("=?UTF-8?B?UmVwb3J0?= =?UTF-8?B?IMOpdMOp?="),
             "Report été"
         );
+    }
+
+    #[test]
+    fn unfolds_and_trims_envelope_subject_and_sender_name_after_rfc2047()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let subject_lit = "\r\n =?UTF-8?Q?Re=3A_Suivi_?=\r\n =?UTF-8?Q?dossier?=\r\n urgent  ";
+        let name_lit = "\r\n =?UTF-8?B?QWxpxI1l?=\r\n Example  ";
+        let raw = format!(
+            concat!(
+                "* 22 FETCH (",
+                "UID 42 ",
+                "FLAGS () ",
+                "INTERNALDATE \"21-Dec-2026 12:00:00 +0100\" ",
+                "ENVELOPE (\"Mon, 21 Dec 2026 12:00:00 +0100\" ",
+                "{{{subject_len}}}\r\n{subject_lit} ",
+                "(({{{name_len}}}\r\n{name_lit} NIL \"alice\" \"example.org\")) ",
+                "NIL NIL NIL NIL NIL NIL \"<msg-22@example.org>\")",
+                ")\r\n"
+            ),
+            subject_len = subject_lit.len(),
+            subject_lit = subject_lit,
+            name_len = name_lit.len(),
+            name_lit = name_lit,
+        );
+
+        let parsed = Response::parse(raw.as_bytes());
+        let Ok((_, ref resp)) = parsed else {
+            return Err("failed to parse folded RFC 3501 FETCH response".into());
+        };
+
+        let synced =
+            map_fetch_response_to_summary(AccountId::new(), FolderId::new(), "INBOX", 77, resp)?;
+
+        assert_eq!(synced.summary.subject, "Re: Suivi dossier urgent");
+        assert_eq!(synced.summary.from.display_name(), Some("Aliče Example"));
+        Ok(())
+    }
+
+    #[test]
+    fn unfolds_folded_subject_starting_with_leading_crlf() {
+        let folded_raw = b"\r\n Subject starting\r\n after newline  ";
+        assert_eq!(
+            decode_header_bytes(folded_raw),
+            "Subject starting after newline"
+        );
+
+        let folded_encoded = b"\r\n =?UTF-8?Q?Bonjour?=\r\n suite\r\n ";
+        assert_eq!(decode_header_bytes(folded_encoded), "Bonjour suite");
+
+        let encoded_with_outer_spaces = b"\r\n =?UTF-8?Q?_Trimmed_?=\r\n ";
+        assert_eq!(decode_header_bytes(encoded_with_outer_spaces), "Trimmed");
     }
 }

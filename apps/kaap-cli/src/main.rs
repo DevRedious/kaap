@@ -26,7 +26,7 @@ use kaap_provider::{
 };
 use kaap_provider_imap::ImapProvider;
 use kaap_secrets::KeyringSecretStore;
-use kaap_store::{SqliteStore, default_profile_db_path, open_or_init_profile_store};
+use kaap_store::{SqliteStore, StoreError, default_profile_db_path, open_or_init_profile_store};
 
 const IMAP_PASSWORD_SECRET_KIND: &str = "imap_password";
 
@@ -113,26 +113,21 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
     }
 
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(
-        open_or_init_profile_store(secrets.as_ref())
-            .await
-            .context("failed to initialize encrypted local profile store")?,
-    );
+    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
 
     let existing_accounts = store
         .list_accounts()
         .await
         .context("failed to inspect existing local accounts")?;
-    let account_id = existing_accounts
-        .iter()
-        .find(|existing| {
-            existing.provider() == ProviderKind::Imap
-                && existing
-                    .address()
-                    .as_str()
-                    .eq_ignore_ascii_case(address.as_str())
-        })
-        .map_or_else(AccountId::new, Account::id);
+    let existing_account = existing_accounts.iter().find(|existing| {
+        existing.provider() == ProviderKind::Imap
+            && existing
+                .address()
+                .as_str()
+                .eq_ignore_ascii_case(address.as_str())
+    });
+    let is_new_account = existing_account.is_none();
+    let account_id = existing_account.map_or_else(AccountId::new, Account::id);
 
     let account = Account::new(
         account_id,
@@ -157,6 +152,7 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
         &account,
         &endpoint,
         &password,
+        is_new_account,
     )
     .await?;
 
@@ -198,6 +194,7 @@ async fn verify_and_persist_account(
     account: &Account,
     endpoint: &ImapEndpoint,
     password: &SecretString,
+    is_new_account: bool,
 ) -> Result<()> {
     provider.verify_auth(account.id()).await.with_context(|| {
         format!(
@@ -212,25 +209,50 @@ async fn verify_and_persist_account(
         .upsert_account(account)
         .await
         .context("failed to save verified account in SQLCipher store")?;
-    store
-        .upsert_imap_endpoint(endpoint)
-        .await
-        .context("failed to save IMAP endpoint in SQLCipher store")?;
-    secrets
+
+    if let Err(err) = store.upsert_imap_endpoint(endpoint).await {
+        rollback_new_account(store, account.id(), is_new_account).await;
+        return Err(err).context("failed to save IMAP endpoint in SQLCipher store");
+    }
+
+    if let Err(err) = secrets
         .set_secret(account.id(), IMAP_PASSWORD_SECRET_KIND, password)
         .await
-        .context("failed to store IMAP password in OS keyring")?;
+    {
+        rollback_new_account(store, account.id(), is_new_account).await;
+        return Err(err).context("failed to store IMAP password in OS keyring");
+    }
 
     Ok(())
 }
 
+async fn rollback_new_account(store: &dyn MailStore, account_id: AccountId, is_new_account: bool) {
+    if is_new_account && let Err(rollback_err) = store.delete_account(account_id).await {
+        tracing::warn!(%account_id, error = %rollback_err, "failed to roll back new account after keyring/endpoint error");
+    }
+}
+
+async fn open_profile_store(secrets: &dyn SecretStore) -> Result<SqliteStore> {
+    open_or_init_profile_store(secrets)
+        .await
+        .map_err(|err| anyhow::anyhow!(format_store_open_error(&err)))
+}
+
+fn format_store_open_error(err: &StoreError) -> String {
+    match err {
+        StoreError::MasterKeyMissing { db_path } => format!(
+            "cannot unlock existing encrypted database at '{}': its SQLCipher master key is missing \
+             from the OS keyring. Unlock or restore the keyring entry before retrying; to start fresh \
+             without recovering local data, move or remove that database file first.",
+            db_path.display()
+        ),
+        other => format!("failed to open encrypted local profile store: {other}"),
+    }
+}
+
 async fn cmd_sync() -> Result<()> {
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(
-        open_or_init_profile_store(secrets.as_ref())
-            .await
-            .context("failed to open encrypted local profile store")?,
-    );
+    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
     let accounts: Vec<Account> = store
         .list_accounts()
         .await
@@ -266,9 +288,7 @@ async fn cmd_sync() -> Result<()> {
 
 async fn cmd_list(args: ListArgs) -> Result<()> {
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = open_or_init_profile_store(secrets.as_ref())
-        .await
-        .context("failed to open encrypted local profile store")?;
+    let store = open_profile_store(secrets.as_ref()).await?;
 
     let accounts = store
         .list_accounts()
@@ -523,8 +543,18 @@ mod tests {
                 Ok(())
             })
         }
-        fn delete_account(&self, _account_id: AccountId) -> CoreFuture<'_, ()> {
-            Box::pin(async { Ok(()) })
+        fn delete_account(&self, account_id: AccountId) -> CoreFuture<'_, ()> {
+            Box::pin(async move {
+                self.accounts
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?
+                    .retain(|acc| acc.id() != account_id);
+                self.endpoints
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?
+                    .retain(|ep| ep.account_id != account_id);
+                Ok(())
+            })
         }
         fn list_folders(&self, _account_id: AccountId) -> CoreFuture<'_, Vec<Folder>> {
             Box::pin(async { Ok(Vec::new()) })
@@ -597,6 +627,7 @@ mod tests {
     #[derive(Default)]
     struct MockSecrets {
         entries: Mutex<HashMap<(AccountId, String), String>>,
+        fail_set: bool,
     }
 
     impl SecretStore for MockSecrets {
@@ -614,6 +645,11 @@ mod tests {
             value: &'a SecretString,
         ) -> CoreFuture<'a, ()> {
             Box::pin(async move {
+                if self.fail_set {
+                    return Err(CoreError::SecretStore(
+                        "mock keyring unavailable".to_string(),
+                    ));
+                }
                 self.entries
                     .lock()
                     .map_err(|err| CoreError::SecretStore(err.to_string()))?
@@ -702,9 +738,10 @@ mod tests {
         let password = SecretString::from("wrong-pass");
         let provider = StubAuthProvider { succeed: false };
 
-        let res =
-            verify_and_persist_account(&store, &secrets, &provider, &account, &endpoint, &password)
-                .await;
+        let res = verify_and_persist_account(
+            &store, &secrets, &provider, &account, &endpoint, &password, true,
+        )
+        .await;
         assert!(res.is_err());
         assert!(
             store
@@ -727,6 +764,45 @@ mod tests {
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keyring_failure_deletes_newly_created_account_from_sqlite_store() -> Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kaap-cli-rollback-{nonce}"));
+        std::fs::create_dir_all(&dir)?;
+        let db_path = dir.join("kaap.db");
+        let db_key = SecretString::from("test-only-cli-rollback-key");
+        let store = SqliteStore::open_encrypted(&db_path, &db_key)?;
+
+        let secrets = MockSecrets {
+            fail_set: true,
+            ..Default::default()
+        };
+        let account_id = AccountId::new();
+        let address = MailAddress::parse("user@example.org", None)?;
+        let account = Account::new(account_id, "user@example.org", address, ProviderKind::Imap)?;
+        let endpoint = ImapEndpoint {
+            account_id,
+            host: "imap.example.org".to_string(),
+            port: 993,
+            tls_mode: ImapTlsMode::ImplicitTls,
+        };
+        let password = SecretString::from("valid-pass");
+        let provider = StubAuthProvider { succeed: true };
+
+        let res = verify_and_persist_account(
+            &store, &secrets, &provider, &account, &endpoint, &password, true,
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(store.list_accounts().await?, Vec::new());
+        assert!(store.get_imap_endpoint(account_id).await?.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -783,5 +859,15 @@ mod tests {
         assert!(line.contains("Alice <alice@example.org>"));
         assert!(line.contains("Quarterly report"));
         Ok(())
+    }
+
+    #[test]
+    fn formats_master_key_missing_error_clearly() {
+        let err = StoreError::MasterKeyMissing {
+            db_path: std::path::PathBuf::from("/tmp/kaap-profile/kaap.db"),
+        };
+        let rendered = format_store_open_error(&err);
+        assert!(rendered.contains("/tmp/kaap-profile/kaap.db"));
+        assert!(rendered.contains("keyring"));
     }
 }

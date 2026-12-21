@@ -67,6 +67,17 @@ pub enum StoreError {
     /// Secret store error while retrieving or storing the `SQLCipher` master key.
     #[error("secret store error: {0}")]
     SecretStore(String),
+
+    /// Encrypted database already exists on disk, while its `SQLCipher` master key is absent
+    /// from the OS keyring. Refuses to overwrite the keyring or re-key an existing database.
+    #[error(
+        "encrypted database already exists at '{}' but its SQLCipher master key is missing from the OS keyring",
+        db_path.display()
+    )]
+    MasterKeyMissing {
+        /// Path to the existing database file whose key could not be found.
+        db_path: PathBuf,
+    },
 }
 
 struct Migration {
@@ -194,8 +205,13 @@ pub async fn open_or_init_profile_store(
 
 /// Opens or initializes an encrypted profile store at an explicit `db_path` using `secrets`.
 ///
+/// Generates and persists a random `SQLCipher` master key only when `db_path` does not exist yet.
+/// If `db_path` already exists on disk and no master key is found in `secrets`, returns
+/// [`StoreError::MasterKeyMissing`] without modifying `secrets` or the database file.
+///
 /// # Errors
-/// Returns [`StoreError`] if directory creation, keyring read/write, or `SQLCipher` initialization fails.
+/// Returns [`StoreError`] if directory creation, keyring read/write, missing master key recovery
+/// check, or `SQLCipher` initialization fails.
 pub async fn open_or_init_profile_store_at(
     db_path: &Path,
     secrets: &dyn SecretStore,
@@ -206,6 +222,7 @@ pub async fn open_or_init_profile_store_at(
         std::fs::create_dir_all(parent)?;
     }
 
+    let db_exists = db_path.try_exists()?;
     let profile_id = AccountId::from_uuid(Uuid::nil());
     let key = if let Some(existing) = secrets
         .get_secret(profile_id, MASTER_KEY_KIND)
@@ -213,6 +230,10 @@ pub async fn open_or_init_profile_store_at(
         .map_err(|err| StoreError::SecretStore(err.to_string()))?
     {
         existing
+    } else if db_exists {
+        return Err(StoreError::MasterKeyMissing {
+            db_path: db_path.to_path_buf(),
+        });
     } else {
         let mut raw = Zeroizing::new([0_u8; 32]);
         rand::rng().fill(&mut *raw);
@@ -1695,6 +1716,55 @@ mod tests {
 
         // Second open reuses the generated key stored in SecretStore and reads persisted data.
         let reopened = open_or_init_profile_store_at(&db_path, &secrets).await?;
+        assert_eq!(reopened.list_accounts().await?.len(), 1);
+
+        if let Some(dir) = db_path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn open_or_init_profile_store_at_errors_without_overwriting_keyring_when_db_exists()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path =
+            std::env::temp_dir().join(format!("kaap-profile-missing-key-{nonce}/kaap.db"));
+        let initial_secrets = TestSecretStore::default();
+
+        {
+            let store = open_or_init_profile_store_at(&db_path, &initial_secrets).await?;
+            let account = Account::new(
+                AccountId::new(),
+                "Existing Profile",
+                MailAddress::parse("existing@example.org", None)?,
+                ProviderKind::Imap,
+            )?;
+            store.upsert_account(&account).await?;
+        }
+
+        // Simulate a cleared/locked/different keyring while the encrypted database file exists.
+        let empty_secrets = TestSecretStore::default();
+        let err = open_or_init_profile_store_at(&db_path, &empty_secrets)
+            .await
+            .err()
+            .ok_or("expected MasterKeyMissing error when database exists without keyring key")?;
+
+        assert!(
+            matches!(err, StoreError::MasterKeyMissing { db_path: ref p } if p == &db_path),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            empty_secrets
+                .entries
+                .lock()
+                .map_err(|lock_err| lock_err.to_string())?
+                .is_empty(),
+            "keyring must not be written when existing database has no master key"
+        );
+
+        // Original keyring still unlocks the untouched database.
+        let reopened = open_or_init_profile_store_at(&db_path, &initial_secrets).await?;
         assert_eq!(reopened.list_accounts().await?.len(), 1);
 
         if let Some(dir) = db_path.parent() {

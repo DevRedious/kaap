@@ -26,7 +26,7 @@ use kaap_provider::{
 };
 use kaap_provider_imap::ImapProvider;
 use kaap_secrets::KeyringSecretStore;
-use kaap_store::{SqliteStore, default_profile_db_path, open_or_init_profile_store};
+use kaap_store::{SqliteStore, StoreError, default_profile_db_path, open_or_init_profile_store};
 
 const IMAP_PASSWORD_SECRET_KIND: &str = "imap_password";
 
@@ -113,11 +113,7 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
     }
 
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(
-        open_or_init_profile_store(secrets.as_ref())
-            .await
-            .context("failed to initialize encrypted local profile store")?,
-    );
+    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
 
     let existing_accounts = store
         .list_accounts()
@@ -224,13 +220,27 @@ async fn verify_and_persist_account(
     Ok(())
 }
 
+async fn open_profile_store(secrets: &dyn SecretStore) -> Result<SqliteStore> {
+    open_or_init_profile_store(secrets)
+        .await
+        .map_err(|err| anyhow::anyhow!(format_store_open_error(&err)))
+}
+
+fn format_store_open_error(err: &StoreError) -> String {
+    match err {
+        StoreError::MasterKeyMissing { db_path } => format!(
+            "cannot unlock existing encrypted database at '{}': its SQLCipher master key is missing \
+             from the OS keyring. Unlock or restore the keyring entry before retrying; to start fresh \
+             without recovering local data, move or remove that database file first.",
+            db_path.display()
+        ),
+        other => format!("failed to open encrypted local profile store: {other}"),
+    }
+}
+
 async fn cmd_sync() -> Result<()> {
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(
-        open_or_init_profile_store(secrets.as_ref())
-            .await
-            .context("failed to open encrypted local profile store")?,
-    );
+    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
     let accounts: Vec<Account> = store
         .list_accounts()
         .await
@@ -266,9 +276,7 @@ async fn cmd_sync() -> Result<()> {
 
 async fn cmd_list(args: ListArgs) -> Result<()> {
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = open_or_init_profile_store(secrets.as_ref())
-        .await
-        .context("failed to open encrypted local profile store")?;
+    let store = open_profile_store(secrets.as_ref()).await?;
 
     let accounts = store
         .list_accounts()
@@ -783,5 +791,15 @@ mod tests {
         assert!(line.contains("Alice <alice@example.org>"));
         assert!(line.contains("Quarterly report"));
         Ok(())
+    }
+
+    #[test]
+    fn formats_master_key_missing_error_clearly() {
+        let err = StoreError::MasterKeyMissing {
+            db_path: std::path::PathBuf::from("/tmp/kaap-profile/kaap.db"),
+        };
+        let rendered = format_store_open_error(&err);
+        assert!(rendered.contains("/tmp/kaap-profile/kaap.db"));
+        assert!(rendered.contains("keyring"));
     }
 }

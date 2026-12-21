@@ -6,7 +6,8 @@
 //! database calls on `tokio::task::spawn_blocking`.
 //!
 //! Allowed dependencies:
-//! `kaap-core`, `kaap-domain`, `kaap-provider`, `rusqlite`, `thiserror`, `tokio`, `tracing`, `uuid`.
+//! `kaap-core`, `kaap-domain`, `kaap-provider`, `rusqlite`, `secrecy`, `thiserror`,
+//! `tokio`, `tracing`, `uuid`, `zeroize`.
 //!
 //! Forbidden imports:
 //! Must never import UI crates (`kaap-ui`, `dioxus`, `blitz-*`), mail rendering
@@ -15,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kaap_core::{CoreError, CoreFuture, MailStore};
+use kaap_core::{CoreError, CoreFuture, ExposeSecret, MailStore, SecretString};
 use kaap_domain::{
     Account, AccountId, Folder, FolderId, FolderRole, MailAddress, MessageFlags, MessageId,
     MessageSummary, ProviderKind, ThreadId, Timestamp,
@@ -24,6 +25,7 @@ use kaap_provider::{SyncCursor, SyncDelta};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Errors returned by the `SQLite` + `SQLCipher` storage adapter.
 #[derive(Debug, Error)]
@@ -63,14 +65,13 @@ impl SqliteStore {
     /// or [`StoreError::Sqlite`] if `SQLCipher` initialization or migration fails.
     pub fn open_encrypted(
         db_path: impl AsRef<Path>,
-        encryption_key: impl Into<String>,
+        encryption_key: &SecretString,
     ) -> Result<Self, StoreError> {
-        let key = encryption_key.into();
-        if key.is_empty() {
+        if encryption_key.expose_secret().is_empty() {
             return Err(StoreError::EmptyEncryptionKey);
         }
 
-        let conn = Self::open_connection(db_path.as_ref(), &key)?;
+        let conn = Self::open_connection(db_path.as_ref(), encryption_key)?;
         Self::init_schema(&conn)?;
         tracing::debug!("initialized encrypted SQLCipher store with shared connection");
 
@@ -79,15 +80,17 @@ impl SqliteStore {
         })
     }
 
-    fn open_connection(path: &Path, key: &str) -> Result<Connection, StoreError> {
+    fn open_connection(path: &Path, key: &SecretString) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
-        let escaped_key = key.replace('\'', "''");
-        conn.execute_batch(&format!(
-            "PRAGMA key = '{escaped_key}';
+        let escaped_key = Zeroizing::new(key.expose_secret().replace('\'', "''"));
+        let pragma_sql = Zeroizing::new(format!(
+            "PRAGMA key = '{}';
              PRAGMA cipher_compatibility = 4;
              PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;"
-        ))?;
+             PRAGMA journal_mode = WAL;",
+            *escaped_key
+        ));
+        conn.execute_batch(&pragma_sql)?;
         Ok(conn)
     }
 
@@ -730,8 +733,9 @@ mod tests {
     fn sqlcipher_database_rejects_wrong_key() -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-test-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
 
-        let _store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+        let _store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let raw_conn = Connection::open(&db_path)?;
         let query_res: Result<i64, _> =
@@ -742,12 +746,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn sqlcipher_rejects_empty_secret_key() -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-empty-key-{nonce}.db"));
+        let empty = SecretString::from("");
+
+        let res = SqliteStore::open_encrypted(&db_path, &empty);
+        assert!(matches!(res, Err(StoreError::EmptyEncryptionKey)));
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn sqlite_store_roundtrips_accounts_folders_messages_and_raw_mime()
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-roundtrip-{nonce}.db"));
-        let store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
         let account = Account::new(
@@ -815,7 +833,8 @@ mod tests {
     {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-shared-conn-{nonce}.db"));
-        let store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         // Connection-scoped TEMP TABLE only persists when subsequent operations share the same SQLite handle.
         store

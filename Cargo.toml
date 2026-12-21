@@ -46,6 +46,8 @@ data-url = "0.3.2"
 # Storage and OS secrets
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 keyring = "4.2.0"
+secrecy = "0.10.3"
+zeroize = "1.9.2"
 
 # Async runtime, errors, IDs, logging, tooling
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time"] }

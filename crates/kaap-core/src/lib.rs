@@ -6,7 +6,7 @@
 //! and `kaap_provider::ProviderAdapter`.
 //!
 //! Allowed dependencies:
-//! `kaap-domain`, `kaap-provider`, `thiserror`, and `uuid`.
+//! `kaap-domain`, `kaap-provider`, `secrecy`, `thiserror`, and `uuid`.
 //!
 //! Forbidden imports:
 //! Must never import concrete adapters (`kaap-store`, `kaap-secrets`, `kaap-render`,
@@ -22,6 +22,7 @@ use kaap_domain::{
     Account, AccountId, DomainError, Folder, FolderId, MessageId, MessageSummary, Timestamp,
 };
 use kaap_provider::{MailMutation, ProviderAdapter, ProviderError, SyncCursor, SyncDelta};
+pub use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -263,19 +264,19 @@ pub trait Clock: Send + Sync {
 
 /// Port for reading and storing sensitive credentials in the OS keyring or vault.
 pub trait SecretStore: Send + Sync {
-    /// Reads a secret associated with `account_id` and `kind`.
+    /// Reads a zeroizing secret associated with `account_id` and `kind`.
     fn get_secret<'a>(
         &'a self,
         account_id: AccountId,
         kind: &'a str,
-    ) -> CoreFuture<'a, Option<String>>;
+    ) -> CoreFuture<'a, Option<SecretString>>;
 
     /// Stores or updates a secret associated with `account_id` and `kind`.
     fn set_secret<'a>(
         &'a self,
         account_id: AccountId,
         kind: &'a str,
-        value: &'a str,
+        value: &'a SecretString,
     ) -> CoreFuture<'a, ()>;
 
     /// Removes a secret associated with `account_id` and `kind`.
@@ -1206,6 +1207,87 @@ mod tests {
         assert_eq!(
             service.process_next().await?,
             OutboxOutcome::Completed(next_id)
+        );
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct InMemorySecretStore {
+        entries: Mutex<HashMap<(AccountId, String), String>>,
+    }
+
+    impl SecretStore for InMemorySecretStore {
+        fn get_secret<'a>(
+            &'a self,
+            account_id: AccountId,
+            kind: &'a str,
+        ) -> CoreFuture<'a, Option<SecretString>> {
+            Box::pin(async move {
+                let entries = self
+                    .entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?;
+                Ok(entries
+                    .get(&(account_id, kind.to_string()))
+                    .map(|val| SecretString::from(val.as_str())))
+            })
+        }
+
+        fn set_secret<'a>(
+            &'a self,
+            account_id: AccountId,
+            kind: &'a str,
+            value: &'a SecretString,
+        ) -> CoreFuture<'a, ()> {
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
+                    .insert(
+                        (account_id, kind.to_string()),
+                        value.expose_secret().to_string(),
+                    );
+                Ok(())
+            })
+        }
+
+        fn delete_secret<'a>(&'a self, account_id: AccountId, kind: &'a str) -> CoreFuture<'a, ()> {
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
+                    .remove(&(account_id, kind.to_string()));
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn secret_store_returns_redacted_zeroizing_secret_string()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemorySecretStore::default();
+        let account_id = AccountId::new();
+        let secret_input = SecretString::from("ephemeral-test-value");
+
+        store
+            .set_secret(account_id, "sqlcipher_key", &secret_input)
+            .await?;
+
+        let retrieved = store
+            .get_secret(account_id, "sqlcipher_key")
+            .await?
+            .ok_or_else(|| CoreError::SecretStore("missing secret".to_string()))?;
+
+        let debug_repr = format!("{retrieved:?}");
+        assert!(!debug_repr.contains("ephemeral-test-value"));
+        assert_eq!(retrieved.expose_secret(), "ephemeral-test-value");
+
+        store.delete_secret(account_id, "sqlcipher_key").await?;
+        assert!(
+            store
+                .get_secret(account_id, "sqlcipher_key")
+                .await?
+                .is_none()
         );
         Ok(())
     }

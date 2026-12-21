@@ -87,6 +87,7 @@ impl SqliteStore {
             "PRAGMA key = '{}';
              PRAGMA cipher_compatibility = 4;
              PRAGMA foreign_keys = ON;
+             PRAGMA recursive_triggers = ON;
              PRAGMA journal_mode = WAL;",
             *escaped_key
         ));
@@ -148,13 +149,19 @@ impl SqliteStore {
             );
             CREATE TABLE IF NOT EXISTS sync_cursors (
                 account_id TEXT PRIMARY KEY,
-                token TEXT NOT NULL
+                token TEXT NOT NULL,
+                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 message_id UNINDEXED,
                 subject,
                 body_text
-            );",
+            );
+            CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
+            AFTER DELETE ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE message_id = OLD.id;
+            END;",
         )?;
         Ok(())
     }
@@ -866,6 +873,167 @@ mod tests {
         );
         assert_eq!(listed?.len(), 1);
         assert_eq!(probed?, "single-handle");
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_cleans_fts_via_trigger_on_message_delete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-fts-trigger-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let msg_id = MessageId::new();
+
+        let account = Account::new(
+            account_id,
+            "Inbox Account",
+            MailAddress::parse("user@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "Inbox", FolderRole::Inbox, 0, 1)?;
+        store
+            .upsert_folders(account_id, std::slice::from_ref(&folder))
+            .await?;
+
+        let summary = MessageSummary {
+            id: msg_id,
+            account_id,
+            folder_id,
+            thread_id: None,
+            from: MailAddress::parse("sender@example.org", None)?,
+            to: vec![MailAddress::parse("user@example.org", None)?],
+            cc: Vec::new(),
+            subject: "Trigger subject".to_string(),
+            preview: "Body preview".to_string(),
+            received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+            flags: MessageFlags::default(),
+            has_attachments: false,
+        };
+        store.upsert_message_summary(&summary).await?;
+        store
+            .run_blocking(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
+                    params![msg_id.to_string(), "Trigger subject", "Searchable body"],
+                )
+                .map_err(storage_err)?;
+                Ok(())
+            })
+            .await?;
+
+        let delta = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "uid:10".to_string(),
+            },
+            updated_messages: Vec::new(),
+            deleted_messages: vec![msg_id],
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta).await?;
+
+        let fts_count = store
+            .run_blocking(move |conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+        assert_eq!(fts_count, 0);
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_cascades_sync_cursors_and_fts_on_account_delete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-cascade-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let msg_id = MessageId::new();
+
+        let account = Account::new(
+            account_id,
+            "Cascade Account",
+            MailAddress::parse("cascade@example.org", None)?,
+            ProviderKind::Gmail,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "Inbox", FolderRole::Inbox, 0, 1)?;
+        store
+            .upsert_folders(account_id, std::slice::from_ref(&folder))
+            .await?;
+        let summary = MessageSummary {
+            id: msg_id,
+            account_id,
+            folder_id,
+            thread_id: None,
+            from: MailAddress::parse("sender@example.org", None)?,
+            to: vec![MailAddress::parse("cascade@example.org", None)?],
+            cc: Vec::new(),
+            subject: "Cascade".to_string(),
+            preview: "Snippet".to_string(),
+            received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+            flags: MessageFlags::default(),
+            has_attachments: false,
+        };
+        store.upsert_message_summary(&summary).await?;
+        store
+            .run_blocking(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
+                    params![msg_id.to_string(), "Cascade", "Cascade body"],
+                )
+                .map_err(storage_err)?;
+                Ok(())
+            })
+            .await?;
+
+        let delta = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: None,
+                token: "history:123".to_string(),
+            },
+            updated_messages: Vec::new(),
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta).await?;
+        assert!(store.load_cursor(account_id).await?.is_some());
+
+        store.delete_account(account_id).await?;
+        assert!(store.load_cursor(account_id).await?.is_none());
+
+        let fts_count = store
+            .run_blocking(move |conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+        assert_eq!(fts_count, 0);
 
         let _ = std::fs::remove_file(&db_path);
         Ok(())

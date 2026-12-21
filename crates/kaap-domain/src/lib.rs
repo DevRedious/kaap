@@ -46,10 +46,6 @@ pub enum DomainError {
     #[error("invalid UTC millisecond timestamp: {0}")]
     InvalidTimestamp(i64),
 
-    /// An attachment file name was empty or whitespace only.
-    #[error("attachment file name must not be empty")]
-    EmptyAttachmentName,
-
     /// A MIME media type failed `type/subtype` validation.
     #[error("invalid MIME type: {0}")]
     InvalidMimeType(String),
@@ -443,11 +439,17 @@ pub struct AttachmentMeta {
 }
 
 impl AttachmentMeta {
-    /// Creates validated attachment metadata.
+    /// Fallback file name used when sanitization produces an empty string.
+    pub const FALLBACK_FILE_NAME: &'static str = "attachment";
+
+    /// Creates attachment metadata with a sanitized file name and validated MIME type.
+    ///
+    /// Strips control characters, directory traversal sequences (`..`), and path
+    /// separators (`/` and `\`), keeping the final non-empty segment or falling back
+    /// to [`Self::FALLBACK_FILE_NAME`] if the sanitized name becomes empty.
     ///
     /// # Errors
-    /// Returns [`DomainError::EmptyAttachmentName`] if `file_name` is empty or whitespace,
-    /// or [`DomainError::InvalidMimeType`] if `mime_type` is not formatted as `type/subtype`.
+    /// Returns [`DomainError::InvalidMimeType`] if `mime_type` is not formatted as `type/subtype`.
     pub fn new(
         id: AttachmentId,
         message_id: MessageId,
@@ -456,10 +458,7 @@ impl AttachmentMeta {
         size_bytes: u64,
         content_id: Option<String>,
     ) -> Result<Self, DomainError> {
-        let trimmed_name = file_name.into().trim().to_string();
-        if trimmed_name.is_empty() {
-            return Err(DomainError::EmptyAttachmentName);
-        }
+        let sanitized_name = Self::sanitize_file_name(&file_name.into());
 
         let mime = mime_type.into().trim().to_string();
         let Some((major, minor)) = mime.split_once('/') else {
@@ -474,11 +473,29 @@ impl AttachmentMeta {
         Ok(Self {
             id,
             message_id,
-            file_name: trimmed_name,
+            file_name: sanitized_name,
             mime_type: mime,
             size_bytes,
             content_id,
         })
+    }
+
+    fn sanitize_file_name(raw: &str) -> String {
+        let without_controls: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+        let segment = without_controls
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or("");
+        let mut cleaned = segment.to_string();
+        while cleaned.contains("..") {
+            cleaned = cleaned.replace("..", "");
+        }
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            Self::FALLBACK_FILE_NAME.to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 
     /// Returns the attachment identifier.
@@ -671,19 +688,54 @@ mod tests {
     }
 
     #[test]
-    fn attachment_meta_validates_file_name_and_mime_type() -> Result<(), DomainError> {
+    fn attachment_meta_sanitizes_file_name_and_validates_mime_type() -> Result<(), DomainError> {
         let msg_id = MessageId::new();
-        assert_eq!(
-            AttachmentMeta::new(
+
+        for fallback_input in [
+            "",
+            "   ",
+            "..",
+            "../..",
+            "....",
+            ".",
+            "\0\r\n\t",
+            "/etc/..",
+            "C:\\fakepath\\..",
+        ] {
+            let meta = AttachmentMeta::new(
                 AttachmentId::new(),
                 msg_id,
-                "   ",
-                "application/pdf",
-                1024,
-                None
-            ),
-            Err(DomainError::EmptyAttachmentName)
-        );
+                fallback_input,
+                "application/octet-stream",
+                128,
+                None,
+            )?;
+            assert_eq!(
+                meta.file_name(),
+                AttachmentMeta::FALLBACK_FILE_NAME,
+                "expected fallback name for '{fallback_input}'"
+            );
+        }
+
+        let traversal = AttachmentMeta::new(
+            AttachmentId::new(),
+            msg_id,
+            "../../etc/\0report\r\n..v1.pdf",
+            "application/pdf",
+            2048,
+            None,
+        )?;
+        assert_eq!(traversal.file_name(), "reportv1.pdf");
+
+        let windows_path = AttachmentMeta::new(
+            AttachmentId::new(),
+            msg_id,
+            "C:\\Users\\alice\\invoice.pdf",
+            "application/pdf",
+            512,
+            None,
+        )?;
+        assert_eq!(windows_path.file_name(), "invoice.pdf");
 
         for bad_mime in [
             "",

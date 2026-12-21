@@ -6,15 +6,17 @@
 //! database calls on `tokio::task::spawn_blocking`.
 //!
 //! Allowed dependencies:
-//! `kaap-core`, `kaap-domain`, `kaap-provider`, `rusqlite`, `thiserror`, `tokio`, `tracing`, `uuid`.
+//! `kaap-core`, `kaap-domain`, `kaap-provider`, `rusqlite`, `secrecy`, `thiserror`,
+//! `tokio`, `tracing`, `uuid`, `zeroize`.
 //!
 //! Forbidden imports:
 //! Must never import UI crates (`kaap-ui`, `dioxus`, `blitz-*`), mail rendering
 //! (`kaap-render`), secret keyring backends (`keyring`), or network protocol crates.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use kaap_core::{CoreError, CoreFuture, MailStore};
+use kaap_core::{CoreError, CoreFuture, ExposeSecret, MailStore, SecretString};
 use kaap_domain::{
     Account, AccountId, Folder, FolderId, FolderRole, MailAddress, MessageFlags, MessageId,
     MessageSummary, ProviderKind, ThreadId, Timestamp,
@@ -23,6 +25,7 @@ use kaap_provider::{SyncCursor, SyncDelta};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Errors returned by the `SQLite` + `SQLCipher` storage adapter.
 #[derive(Debug, Error)]
@@ -38,13 +41,95 @@ pub enum StoreError {
     /// Empty encryption key was supplied for `SQLCipher`.
     #[error("database encryption key must not be empty")]
     EmptyEncryptionKey,
+
+    /// Database schema version is newer than supported by this binary.
+    #[error("unsupported database schema version {current} (max supported: {max_supported})")]
+    UnsupportedSchemaVersion {
+        /// Version stored in `PRAGMA user_version`.
+        current: u32,
+        /// Highest migration version known to this build.
+        max_supported: u32,
+    },
 }
+
+struct Migration {
+    version: u32,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    sql: "CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            address TEXT NOT NULL,
+            address_display_name TEXT,
+            provider TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS folders (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            unread_count INTEGER NOT NULL,
+            total_count INTEGER NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            folder_id TEXT NOT NULL,
+            thread_id TEXT,
+            from_address TEXT NOT NULL,
+            from_display_name TEXT,
+            subject TEXT NOT NULL,
+            preview TEXT NOT NULL,
+            received_at INTEGER NOT NULL,
+            flag_seen INTEGER NOT NULL,
+            flag_flagged INTEGER NOT NULL,
+            flag_answered INTEGER NOT NULL,
+            flag_draft INTEGER NOT NULL,
+            has_attachments INTEGER NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+            FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_folder_received
+            ON messages(folder_id, received_at DESC);
+        CREATE TABLE IF NOT EXISTS message_recipients (
+            message_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
+            position INTEGER NOT NULL,
+            address TEXT NOT NULL,
+            display_name TEXT,
+            PRIMARY KEY(message_id, kind, position),
+            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS raw_messages (
+            message_id TEXT PRIMARY KEY,
+            raw_mime BLOB NOT NULL,
+            FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS sync_cursors (
+            account_id TEXT PRIMARY KEY,
+            token TEXT NOT NULL,
+            FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            message_id UNINDEXED,
+            subject,
+            body_text
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_messages_delete_fts
+        AFTER DELETE ON messages
+        BEGIN
+            DELETE FROM messages_fts WHERE message_id = OLD.id;
+        END;",
+}];
 
 /// Encrypted local mail store backed by `SQLite` + `FTS5` + `SQLCipher`.
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
-    db_path: PathBuf,
-    encryption_key: String,
+    conn: Arc<Mutex<Connection>>,
 }
 
 /// Configuration for locating the encrypted profile database.
@@ -55,105 +140,69 @@ pub struct StoreConfig {
 }
 
 impl SqliteStore {
-    /// Opens or initializes an encrypted `SQLCipher` database at `db_path`.
+    /// Opens and migrates an encrypted `SQLCipher` database once at `db_path`,
+    /// sharing a single mutex-guarded connection across async operations.
     ///
     /// # Errors
     /// Returns [`StoreError::EmptyEncryptionKey`] if `encryption_key` is empty,
     /// or [`StoreError::Sqlite`] if `SQLCipher` initialization or migration fails.
     pub fn open_encrypted(
         db_path: impl AsRef<Path>,
-        encryption_key: impl Into<String>,
+        encryption_key: &SecretString,
     ) -> Result<Self, StoreError> {
-        let key = encryption_key.into();
-        if key.is_empty() {
+        if encryption_key.expose_secret().is_empty() {
             return Err(StoreError::EmptyEncryptionKey);
         }
 
-        let path = db_path.as_ref().to_path_buf();
-        let conn = Self::open_connection(&path, &key)?;
-        Self::init_schema(&conn)?;
-        tracing::debug!("initialized encrypted SQLCipher store");
+        let mut conn = Self::open_connection(db_path.as_ref(), encryption_key)?;
+        Self::migrate(&mut conn)?;
+        tracing::debug!("initialized encrypted SQLCipher store with shared connection");
 
         Ok(Self {
-            db_path: path,
-            encryption_key: key,
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
-    fn open_connection(path: &Path, key: &str) -> Result<Connection, StoreError> {
+    fn open_connection(path: &Path, key: &SecretString) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
-        let escaped_key = key.replace('\'', "''");
-        conn.execute_batch(&format!(
-            "PRAGMA key = '{escaped_key}';
+        let escaped_key = Zeroizing::new(key.expose_secret().replace('\'', "''"));
+        let pragma_sql = Zeroizing::new(format!(
+            "PRAGMA key = '{}';
              PRAGMA cipher_compatibility = 4;
              PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;"
-        ))?;
+             PRAGMA recursive_triggers = ON;
+             PRAGMA journal_mode = WAL;",
+            *escaped_key
+        ));
+        conn.execute_batch(&pragma_sql)?;
         Ok(conn)
     }
 
-    fn init_schema(conn: &Connection) -> Result<(), StoreError> {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY,
-                display_name TEXT NOT NULL,
-                address TEXT NOT NULL,
-                address_display_name TEXT,
-                provider TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS folders (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                role TEXT NOT NULL,
-                unread_count INTEGER NOT NULL,
-                total_count INTEGER NOT NULL,
-                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                folder_id TEXT NOT NULL,
-                thread_id TEXT,
-                from_address TEXT NOT NULL,
-                from_display_name TEXT,
-                subject TEXT NOT NULL,
-                preview TEXT NOT NULL,
-                received_at INTEGER NOT NULL,
-                flag_seen INTEGER NOT NULL,
-                flag_flagged INTEGER NOT NULL,
-                flag_answered INTEGER NOT NULL,
-                flag_draft INTEGER NOT NULL,
-                has_attachments INTEGER NOT NULL,
-                FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-                FOREIGN KEY(folder_id) REFERENCES folders(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_folder_received
-                ON messages(folder_id, received_at DESC);
-            CREATE TABLE IF NOT EXISTS message_recipients (
-                message_id TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('to', 'cc')),
-                position INTEGER NOT NULL,
-                address TEXT NOT NULL,
-                display_name TEXT,
-                PRIMARY KEY(message_id, kind, position),
-                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS raw_messages (
-                message_id TEXT PRIMARY KEY,
-                raw_mime BLOB NOT NULL,
-                FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS sync_cursors (
-                account_id TEXT PRIMARY KEY,
-                token TEXT NOT NULL
-            );
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                message_id UNINDEXED,
-                subject,
-                body_text
-            );",
-        )?;
+    fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+        let current_raw: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let max_supported = MIGRATIONS.last().map_or(0, |migration| migration.version);
+        let Ok(current) = u32::try_from(current_raw) else {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                current: u32::MAX,
+                max_supported,
+            });
+        };
+
+        if current > max_supported {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                current,
+                max_supported,
+            });
+        }
+
+        for migration in MIGRATIONS {
+            if migration.version > current {
+                let tx = conn.transaction()?;
+                tx.execute_batch(migration.sql)?;
+                tx.pragma_update(None, "user_version", migration.version)?;
+                tx.commit()?;
+            }
+        }
         Ok(())
     }
 
@@ -162,11 +211,11 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, CoreError> + Send + 'static,
     {
-        let path = self.db_path.clone();
-        let key = self.encryption_key.clone();
+        let shared = Arc::clone(&self.conn);
         tokio::task::spawn_blocking(move || {
-            let mut conn = Self::open_connection(&path, &key)
-                .map_err(|err| CoreError::Storage(err.to_string()))?;
+            let mut conn = shared
+                .lock()
+                .map_err(|err| CoreError::Storage(format!("database mutex poisoned: {err}")))?;
             op(&mut conn)
         })
         .await
@@ -731,8 +780,9 @@ mod tests {
     fn sqlcipher_database_rejects_wrong_key() -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-test-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
 
-        let _store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+        let _store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let raw_conn = Connection::open(&db_path)?;
         let query_res: Result<i64, _> =
@@ -743,12 +793,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn sqlcipher_rejects_empty_secret_key() -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-empty-key-{nonce}.db"));
+        let empty = SecretString::from("");
+
+        let res = SqliteStore::open_encrypted(&db_path, &empty);
+        assert!(matches!(res, Err(StoreError::EmptyEncryptionKey)));
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn sqlite_store_roundtrips_accounts_folders_messages_and_raw_mime()
     -> Result<(), Box<dyn std::error::Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let db_path = std::env::temp_dir().join(format!("kaap-store-roundtrip-{nonce}.db"));
-        let store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
 
         let account_id = AccountId::new();
         let account = Account::new(
@@ -806,6 +870,260 @@ mod tests {
 
         store.delete_account(account_id).await?;
         assert!(store.get_account(account_id).await?.is_none());
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_reuses_single_shared_connection() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-shared-conn-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        // Connection-scoped TEMP TABLE only persists when subsequent operations share the same SQLite handle.
+        store
+            .run_blocking(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TABLE conn_probe (marker TEXT NOT NULL);
+                     INSERT INTO conn_probe (marker) VALUES ('single-handle');",
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+
+        let account = Account::new(
+            AccountId::new(),
+            "Shared",
+            MailAddress::parse("shared@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+
+        let (listed, probed) = tokio::join!(
+            store.list_accounts(),
+            store.run_blocking(|conn| {
+                conn.query_row("SELECT marker FROM conn_probe", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage_err)
+            })
+        );
+        assert_eq!(listed?.len(), 1);
+        assert_eq!(probed?, "single-handle");
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_cleans_fts_via_trigger_on_message_delete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-fts-trigger-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let msg_id = MessageId::new();
+
+        let account = Account::new(
+            account_id,
+            "Inbox Account",
+            MailAddress::parse("user@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "Inbox", FolderRole::Inbox, 0, 1)?;
+        store
+            .upsert_folders(account_id, std::slice::from_ref(&folder))
+            .await?;
+
+        let summary = MessageSummary {
+            id: msg_id,
+            account_id,
+            folder_id,
+            thread_id: None,
+            from: MailAddress::parse("sender@example.org", None)?,
+            to: vec![MailAddress::parse("user@example.org", None)?],
+            cc: Vec::new(),
+            subject: "Trigger subject".to_string(),
+            preview: "Body preview".to_string(),
+            received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+            flags: MessageFlags::default(),
+            has_attachments: false,
+        };
+        store.upsert_message_summary(&summary).await?;
+        store
+            .run_blocking(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
+                    params![msg_id.to_string(), "Trigger subject", "Searchable body"],
+                )
+                .map_err(storage_err)?;
+                Ok(())
+            })
+            .await?;
+
+        let delta = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: Some(folder_id),
+                token: "uid:10".to_string(),
+            },
+            updated_messages: Vec::new(),
+            deleted_messages: vec![msg_id],
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta).await?;
+
+        let fts_count = store
+            .run_blocking(move |conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+        assert_eq!(fts_count, 0);
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_cascades_sync_cursors_and_fts_on_account_delete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-cascade-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let msg_id = MessageId::new();
+
+        let account = Account::new(
+            account_id,
+            "Cascade Account",
+            MailAddress::parse("cascade@example.org", None)?,
+            ProviderKind::Gmail,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder = Folder::new(folder_id, account_id, "Inbox", FolderRole::Inbox, 0, 1)?;
+        store
+            .upsert_folders(account_id, std::slice::from_ref(&folder))
+            .await?;
+        let summary = MessageSummary {
+            id: msg_id,
+            account_id,
+            folder_id,
+            thread_id: None,
+            from: MailAddress::parse("sender@example.org", None)?,
+            to: vec![MailAddress::parse("cascade@example.org", None)?],
+            cc: Vec::new(),
+            subject: "Cascade".to_string(),
+            preview: "Snippet".to_string(),
+            received_at: Timestamp::from_unix_millis(1_700_000_000_000)?,
+            flags: MessageFlags::default(),
+            has_attachments: false,
+        };
+        store.upsert_message_summary(&summary).await?;
+        store
+            .run_blocking(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
+                    params![msg_id.to_string(), "Cascade", "Cascade body"],
+                )
+                .map_err(storage_err)?;
+                Ok(())
+            })
+            .await?;
+
+        let delta = SyncDelta {
+            next_cursor: SyncCursor {
+                account_id,
+                folder_id: None,
+                token: "history:123".to_string(),
+            },
+            updated_messages: Vec::new(),
+            deleted_messages: Vec::new(),
+            flag_changes: Vec::new(),
+            updated_folders: Vec::new(),
+        };
+        store.apply_sync_delta(&delta).await?;
+        assert!(store.load_cursor(account_id).await?.is_some());
+
+        store.delete_account(account_id).await?;
+        assert!(store.load_cursor(account_id).await?.is_none());
+
+        let fts_count = store
+            .run_blocking(move |conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+        assert_eq!(fts_count, 0);
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_applies_numbered_migrations_via_user_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-migrations-{nonce}.db"));
+        let key = SecretString::from("test-only-random-key");
+
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let version = store
+                .run_blocking(|conn| {
+                    conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                        .map_err(storage_err)
+                })
+                .await?;
+            assert_eq!(version, 1);
+        }
+
+        // Re-opening at the latest version is idempotent and preserves user_version.
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let version = store
+                .run_blocking(|conn| {
+                    conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                        .map_err(storage_err)
+                })
+                .await?;
+            assert_eq!(version, 1);
+
+            store
+                .run_blocking(|conn| {
+                    conn.pragma_update(None, "user_version", 999_u32)
+                        .map_err(storage_err)
+                })
+                .await?;
+        }
+
+        let err = SqliteStore::open_encrypted(&db_path, &key);
+        assert!(matches!(
+            err,
+            Err(StoreError::UnsupportedSchemaVersion {
+                current: 999,
+                max_supported: 1
+            })
+        ));
 
         let _ = std::fs::remove_file(&db_path);
         Ok(())

@@ -1,4 +1,10 @@
-# KAAP
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banners/kaap-readme-header-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/banners/kaap-readme-header-light.png">
+    <img alt="KAAP, Keep All Accounts Private" src="assets/brand/banners/kaap-readme-header-dark.png" width="100%">
+  </picture>
+</p>
 
 **A local-first, cross-platform email workspace built with Rust.**
 

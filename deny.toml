@@ -17,6 +17,12 @@ ignore = [
     #   emails ou XML distants non fiables ; aucune mise a jour compatible sous blitz-shell 0.2.3.
     # revoir au plus tard le 2027-03-01
     "RUSTSEC-2026-0195",
+    # RUSTSEC-2026-0543 (chrono unmaintained notice):
+    # Chemin : kaap-provider-imap / kaap-cli -> async-imap 0.12.0 -> chrono 0.4.46
+    # Raison : avis de maintenance (aucune vulnerabilite) ; async-imap 0.12.0 depend de facon
+    #   inconditionnelle de chrono pour INTERNALDATE. A reevaluer lors d'une future montee d'async-imap.
+    # revoir au plus tard le 2027-06-01
+    "RUSTSEC-2026-0543",
 ]
 
 [licenses]
@@ -45,6 +51,11 @@ private = { ignore = true }
 [[licenses.exceptions]]
 allow = ["MIT", "BSD-3-Clause", "blessing", "WTFPL"]
 crate = "sqlcipher-src"
+
+# Mozilla/WebPKI root CA bundle pulled transitively by rustls-platform-verifier
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-root-certs"
 
 [bans]
 multiple-versions = "allow"

@@ -13,6 +13,7 @@
 //! (`kaap-render`), secret keyring backends (`keyring`), or network protocol crates.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use kaap_core::{CoreError, CoreFuture, MailStore};
 use kaap_domain::{
@@ -43,8 +44,7 @@ pub enum StoreError {
 /// Encrypted local mail store backed by `SQLite` + `FTS5` + `SQLCipher`.
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
-    db_path: PathBuf,
-    encryption_key: String,
+    conn: Arc<Mutex<Connection>>,
 }
 
 /// Configuration for locating the encrypted profile database.
@@ -55,7 +55,8 @@ pub struct StoreConfig {
 }
 
 impl SqliteStore {
-    /// Opens or initializes an encrypted `SQLCipher` database at `db_path`.
+    /// Opens and migrates an encrypted `SQLCipher` database once at `db_path`,
+    /// sharing a single mutex-guarded connection across async operations.
     ///
     /// # Errors
     /// Returns [`StoreError::EmptyEncryptionKey`] if `encryption_key` is empty,
@@ -69,14 +70,12 @@ impl SqliteStore {
             return Err(StoreError::EmptyEncryptionKey);
         }
 
-        let path = db_path.as_ref().to_path_buf();
-        let conn = Self::open_connection(&path, &key)?;
+        let conn = Self::open_connection(db_path.as_ref(), &key)?;
         Self::init_schema(&conn)?;
-        tracing::debug!("initialized encrypted SQLCipher store");
+        tracing::debug!("initialized encrypted SQLCipher store with shared connection");
 
         Ok(Self {
-            db_path: path,
-            encryption_key: key,
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -162,11 +161,11 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, CoreError> + Send + 'static,
     {
-        let path = self.db_path.clone();
-        let key = self.encryption_key.clone();
+        let shared = Arc::clone(&self.conn);
         tokio::task::spawn_blocking(move || {
-            let mut conn = Self::open_connection(&path, &key)
-                .map_err(|err| CoreError::Storage(err.to_string()))?;
+            let mut conn = shared
+                .lock()
+                .map_err(|err| CoreError::Storage(format!("database mutex poisoned: {err}")))?;
             op(&mut conn)
         })
         .await
@@ -806,6 +805,48 @@ mod tests {
 
         store.delete_account(account_id).await?;
         assert!(store.get_account(account_id).await?.is_none());
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_reuses_single_shared_connection() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-shared-conn-{nonce}.db"));
+        let store = SqliteStore::open_encrypted(&db_path, "test-only-random-key")?;
+
+        // Connection-scoped TEMP TABLE only persists when subsequent operations share the same SQLite handle.
+        store
+            .run_blocking(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TABLE conn_probe (marker TEXT NOT NULL);
+                     INSERT INTO conn_probe (marker) VALUES ('single-handle');",
+                )
+                .map_err(storage_err)
+            })
+            .await?;
+
+        let account = Account::new(
+            AccountId::new(),
+            "Shared",
+            MailAddress::parse("shared@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+
+        let (listed, probed) = tokio::join!(
+            store.list_accounts(),
+            store.run_blocking(|conn| {
+                conn.query_row("SELECT marker FROM conn_probe", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage_err)
+            })
+        );
+        assert_eq!(listed?.len(), 1);
+        assert_eq!(probed?, "single-handle");
 
         let _ = std::fs::remove_file(&db_path);
         Ok(())

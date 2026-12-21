@@ -722,6 +722,10 @@ mod tests {
         }
     }
 
+    fn test_secret() -> SecretString {
+        SecretString::from(AccountId::new().to_string())
+    }
+
     #[tokio::test]
     async fn failed_verify_auth_does_not_persist_account_or_password() -> Result<()> {
         let store = MockStore::default();
@@ -735,7 +739,7 @@ mod tests {
             port: 993,
             tls_mode: ImapTlsMode::ImplicitTls,
         };
-        let password = SecretString::from("wrong-pass");
+        let password = test_secret();
         let provider = StubAuthProvider { succeed: false };
 
         let res = verify_and_persist_account(
@@ -775,7 +779,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kaap-cli-rollback-{nonce}"));
         std::fs::create_dir_all(&dir)?;
         let db_path = dir.join("kaap.db");
-        let db_key = SecretString::from("test-only-cli-rollback-key");
+        let db_key = test_secret();
         let store = SqliteStore::open_encrypted(&db_path, &db_key)?;
 
         let secrets = MockSecrets {
@@ -791,7 +795,7 @@ mod tests {
             port: 993,
             tls_mode: ImapTlsMode::ImplicitTls,
         };
-        let password = SecretString::from("valid-pass");
+        let password = test_secret();
         let provider = StubAuthProvider { succeed: true };
 
         let res = verify_and_persist_account(

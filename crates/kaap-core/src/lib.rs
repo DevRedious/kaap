@@ -1402,12 +1402,16 @@ mod tests {
         }
     }
 
+    fn test_secret() -> SecretString {
+        SecretString::from(AccountId::new().to_string())
+    }
+
     #[tokio::test]
     async fn secret_store_returns_redacted_zeroizing_secret_string()
     -> Result<(), Box<dyn std::error::Error>> {
         let store = InMemorySecretStore::default();
         let account_id = AccountId::new();
-        let secret_input = SecretString::from("ephemeral-test-value");
+        let secret_input = test_secret();
 
         store
             .set_secret(account_id, "sqlcipher_key", &secret_input)
@@ -1419,8 +1423,8 @@ mod tests {
             .ok_or_else(|| CoreError::SecretStore("missing secret".to_string()))?;
 
         let debug_repr = format!("{retrieved:?}");
-        assert!(!debug_repr.contains("ephemeral-test-value"));
-        assert_eq!(retrieved.expose_secret(), "ephemeral-test-value");
+        assert!(!debug_repr.contains(secret_input.expose_secret()));
+        assert_eq!(retrieved.expose_secret(), secret_input.expose_secret());
 
         store.delete_secret(account_id, "sqlcipher_key").await?;
         assert!(

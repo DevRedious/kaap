@@ -21,7 +21,10 @@ use std::sync::Arc;
 use kaap_domain::{
     Account, AccountId, DomainError, Folder, FolderId, MessageId, MessageSummary, Timestamp,
 };
-use kaap_provider::{MailMutation, ProviderAdapter, ProviderError, SyncCursor, SyncDelta};
+use kaap_provider::{
+    ImapEndpoint, MailMutation, ProviderAdapter, ProviderError, RemoteMessageId, SyncCursor,
+    SyncDelta,
+};
 pub use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 use uuid::Uuid;
@@ -199,6 +202,12 @@ pub trait MailStore: Send + Sync {
         folders: &'a [Folder],
     ) -> CoreFuture<'a, ()>;
 
+    /// Inserts or updates IMAP endpoint configuration for an account.
+    fn upsert_imap_endpoint<'a>(&'a self, endpoint: &'a ImapEndpoint) -> CoreFuture<'a, ()>;
+
+    /// Loads IMAP endpoint configuration for an account, if present.
+    fn get_imap_endpoint(&self, account_id: AccountId) -> CoreFuture<'_, Option<ImapEndpoint>>;
+
     /// Lists paginated message summaries inside `folder_id`.
     fn list_messages(
         &self,
@@ -207,8 +216,19 @@ pub trait MailStore: Send + Sync {
         offset: u32,
     ) -> CoreFuture<'_, Vec<MessageSummary>>;
 
+    /// Lists paginated message summaries across an entire account (newest first).
+    fn list_account_messages(
+        &self,
+        account_id: AccountId,
+        limit: u32,
+        offset: u32,
+    ) -> CoreFuture<'_, Vec<MessageSummary>>;
+
     /// Loads a single message summary by identifier, if present.
     fn get_message_summary(&self, message_id: MessageId) -> CoreFuture<'_, Option<MessageSummary>>;
+
+    /// Resolves the remote provider identity for a stored local message, if recorded.
+    fn get_remote_id(&self, message_id: MessageId) -> CoreFuture<'_, Option<RemoteMessageId>>;
 
     /// Inserts or updates a single message summary.
     fn upsert_message_summary<'a>(&'a self, summary: &'a MessageSummary) -> CoreFuture<'a, ()>;
@@ -492,7 +512,9 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     use kaap_domain::{FolderRole, MailAddress, MessageFlags, ProviderKind};
-    use kaap_provider::{FlagChange, ProviderCapabilities, ProviderFuture};
+    use kaap_provider::{
+        FlagChange, ImapMessageId, ProviderCapabilities, ProviderFuture, SyncedMessage,
+    };
 
     use super::*;
 
@@ -521,11 +543,16 @@ mod tests {
         }
     }
 
+    type RemoteIndexKey = (AccountId, &'static str, String, String);
+
     #[derive(Default)]
     struct InMemoryMailStore {
         accounts: Mutex<HashMap<AccountId, Account>>,
+        imap_endpoints: Mutex<HashMap<AccountId, ImapEndpoint>>,
         folders: Mutex<HashMap<AccountId, Vec<Folder>>>,
         messages: Mutex<HashMap<MessageId, MessageSummary>>,
+        remote_ids: Mutex<HashMap<MessageId, RemoteMessageId>>,
+        remote_index: Mutex<HashMap<RemoteIndexKey, MessageId>>,
         raw_messages: Mutex<HashMap<MessageId, Vec<u8>>>,
         cursors: Mutex<HashMap<AccountId, SyncCursor>>,
         applied_deltas: Mutex<Vec<SyncDelta>>,
@@ -570,8 +597,52 @@ mod tests {
                         .messages
                         .lock()
                         .map_err(|err| CoreError::Storage(err.to_string()))?;
+                    let mut remote_ids = self
+                        .remote_ids
+                        .lock()
+                        .map_err(|err| CoreError::Storage(err.to_string()))?;
+                    let mut remote_index = self
+                        .remote_index
+                        .lock()
+                        .map_err(|err| CoreError::Storage(err.to_string()))?;
+
+                    for reset_folder in &delta.resynced_folders {
+                        let to_remove: Vec<MessageId> = messages
+                            .values()
+                            .filter(|m| m.folder_id == *reset_folder)
+                            .map(|m| m.id)
+                            .collect();
+                        for id in to_remove {
+                            messages.remove(&id);
+                            if let Some(remote) = remote_ids.remove(&id) {
+                                let (prov, scope, key) = remote.storage_tuple();
+                                remote_index.remove(&(
+                                    delta.next_cursor.account_id,
+                                    prov,
+                                    scope,
+                                    key,
+                                ));
+                            }
+                        }
+                    }
+
+                    for synced in &delta.updated_messages {
+                        let (prov, scope, key) = synced.remote_id.storage_tuple();
+                        let index_key = (synced.summary.account_id, prov, scope, key);
+                        let effective_id =
+                            *remote_index.entry(index_key).or_insert(synced.summary.id);
+                        let mut summary = synced.summary.clone();
+                        summary.id = effective_id;
+                        messages.insert(effective_id, summary);
+                        remote_ids.insert(effective_id, synced.remote_id.clone());
+                    }
+
                     for deleted_id in &delta.deleted_messages {
                         messages.remove(deleted_id);
+                        if let Some(remote) = remote_ids.remove(deleted_id) {
+                            let (prov, scope, key) = remote.storage_tuple();
+                            remote_index.remove(&(delta.next_cursor.account_id, prov, scope, key));
+                        }
                     }
                     for change in &delta.flag_changes {
                         if let Some(msg) = messages.get_mut(&change.message_id) {
@@ -651,6 +722,26 @@ mod tests {
             })
         }
 
+        fn upsert_imap_endpoint<'a>(&'a self, endpoint: &'a ImapEndpoint) -> CoreFuture<'a, ()> {
+            Box::pin(async move {
+                self.imap_endpoints
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?
+                    .insert(endpoint.account_id, endpoint.clone());
+                Ok(())
+            })
+        }
+
+        fn get_imap_endpoint(&self, account_id: AccountId) -> CoreFuture<'_, Option<ImapEndpoint>> {
+            Box::pin(async move {
+                let endpoints = self
+                    .imap_endpoints
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?;
+                Ok(endpoints.get(&account_id).cloned())
+            })
+        }
+
         fn list_messages(
             &self,
             folder_id: FolderId,
@@ -676,6 +767,31 @@ mod tests {
             })
         }
 
+        fn list_account_messages(
+            &self,
+            account_id: AccountId,
+            limit: u32,
+            offset: u32,
+        ) -> CoreFuture<'_, Vec<MessageSummary>> {
+            Box::pin(async move {
+                let messages = self
+                    .messages
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?;
+                let mut filtered: Vec<MessageSummary> = messages
+                    .values()
+                    .filter(|msg| msg.account_id == account_id)
+                    .cloned()
+                    .collect();
+                filtered.sort_by_key(|msg| std::cmp::Reverse(msg.received_at));
+                Ok(filtered
+                    .into_iter()
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .collect())
+            })
+        }
+
         fn get_message_summary(
             &self,
             message_id: MessageId,
@@ -686,6 +802,16 @@ mod tests {
                     .lock()
                     .map_err(|err| CoreError::Storage(err.to_string()))?;
                 Ok(messages.get(&message_id).cloned())
+            })
+        }
+
+        fn get_remote_id(&self, message_id: MessageId) -> CoreFuture<'_, Option<RemoteMessageId>> {
+            Box::pin(async move {
+                let remote_ids = self
+                    .remote_ids
+                    .lock()
+                    .map_err(|err| CoreError::Storage(err.to_string()))?;
+                Ok(remote_ids.get(&message_id).cloned())
             })
         }
 
@@ -956,15 +1082,24 @@ mod tests {
             flags: MessageFlags::default(),
             has_attachments: false,
         };
-        store.upsert_message_summary(&summary).await?;
+
+        let synced_msg = SyncedMessage {
+            remote_id: RemoteMessageId::Imap(ImapMessageId {
+                mailbox: "INBOX".to_string(),
+                uid_validity: 1,
+                uid: 42,
+            }),
+            summary: summary.clone(),
+        };
 
         let delta = SyncDelta {
             next_cursor: SyncCursor {
                 account_id,
                 folder_id: Some(folder_id),
-                token: "uid:42".to_string(),
+                token: "imap:v1:1:42".to_string(),
             },
-            updated_messages: vec![msg_id],
+            resynced_folders: Vec::new(),
+            updated_messages: vec![synced_msg],
             deleted_messages: Vec::new(),
             flag_changes: vec![FlagChange {
                 message_id: msg_id,
@@ -984,9 +1119,14 @@ mod tests {
         let loaded_cursor = store.load_cursor(account_id).await?;
         assert_eq!(
             loaded_cursor.as_ref().map(|c| c.token.as_str()),
-            Some("uid:42")
+            Some("imap:v1:1:42")
         );
         assert_eq!(store.list_folders(account_id).await?.len(), 1);
+        assert!(store.get_remote_id(msg_id).await?.is_some());
+        assert_eq!(
+            store.list_account_messages(account_id, 10, 0).await?.len(),
+            1
+        );
         let updated_summary = store
             .get_message_summary(msg_id)
             .await?

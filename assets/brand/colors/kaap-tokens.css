@@ -1,0 +1,39 @@
+/* KAAP color tokens. Dark is the default theme, light is opt-in. */
+:root {
+  --kaap-bg-app: #121417;
+  --kaap-bg-sidebar: #0B0C0E;
+  --kaap-bg-surface: #181B1F;
+  --kaap-bg-elevated: #1F2328;
+  --kaap-bg-hover: #2A2F36;
+  --kaap-border-default: #2A2F36;
+  --kaap-border-strong: #3A414A;
+  --kaap-text-primary: #E6E8EC;
+  --kaap-text-secondary: #AEB5BF;
+  --kaap-text-muted: #8A93A0;
+  --kaap-accent-default: #3DDC97;
+  --kaap-accent-hover: #7BE8B7;
+  --kaap-accent-subtle: #0E3B2A;
+  --kaap-text-on-accent: #0B0C0E;
+  --kaap-status-danger: #F2555A;
+  --kaap-status-warning: #F2B84B;
+  --kaap-font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --kaap-font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+}
+[data-theme="light"] {
+  --kaap-bg-app: #F7F8FA;
+  --kaap-bg-sidebar: #EEF0F3;
+  --kaap-bg-surface: #FFFFFF;
+  --kaap-bg-elevated: #FFFFFF;
+  --kaap-bg-hover: #EEF0F3;
+  --kaap-border-default: #E2E5EA;
+  --kaap-border-strong: #AEB5BF;
+  --kaap-text-primary: #121417;
+  --kaap-text-secondary: #3A414A;
+  --kaap-text-muted: #5B6370;
+  --kaap-accent-default: #1A9E68;
+  --kaap-accent-hover: #137A50;
+  --kaap-accent-subtle: #DDF7EB;
+  --kaap-text-on-accent: #FFFFFF;
+  --kaap-status-danger: #C93A3F;
+  --kaap-status-warning: #B7801A;
+}

@@ -24,20 +24,20 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | Crate | Version | Licence | Rôle | Raison du choix |
 |---|---|---|---|---|
 | `mail-parser` | `1.0.6` | `Apache-2.0 OR MIT` | Parsing RFC 5322 et MIME (`text/html`, `cid:`) | Rapide, décodage paresseux, stable `1.x` |
-| `ammonia` | `4.2.6` | `MIT OR Apache-2.0` | Assainissement HTML et `style="..."` | Liste blanche stricte basée sur `html5ever`, supporte `filter_style_properties` |
+| `ammonia` | `4.2.7` | `MIT OR Apache-2.0` | Assainissement HTML et `style="..."` | Liste blanche stricte basée sur `html5ever`, supporte `filter_style_properties` |
 | `base64` | `0.22.1` | `MIT OR Apache-2.0` | Encodage des pièces `cid:` en `data:` URI | Standard Rust éprouvé |
 | `data-url` | `0.3.2` | `MIT OR Apache-2.0` | Décodage des `data:` URI dans `LocalOnlyNetProvider` | Déjà aligné sur Servo/`blitz-traits` |
 | `rusqlite` (`bundled-sqlcipher-vendored-openssl`) | `0.44.0` | `MIT` (SQLCipher BSD-style) | Persistance locale SQLite, FTS5 et chiffrement | Chiffrement complet incluant l'index FTS5 (ADR-0004) |
 | `keyring` | `4.2.0` | `MIT OR Apache-2.0` | Stockage des secrets dans le trousseau OS | Support multiplateforme Secret Service, Keychain, Credential Manager (ADR-0006) |
 | `tokio` | `1.55.0` | `MIT` | Runtime asynchrone et coordination | Standard de l'écosystème réseau/async Rust (ADR-0003) |
-| `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | Erreurs typées dans les bibliothèques | Règle permanente `AGENTS.md` |
+| `thiserror` | `2.0.24` | `MIT OR Apache-2.0` | Erreurs typées dans les bibliothèques | Règle permanente `AGENTS.md` |
 | `anyhow` | `1.0.105` | `MIT OR Apache-2.0` | Gestion d'erreurs dans les binaires (`kaap-desktop`, `xtask`) | Règle permanente `AGENTS.md` |
-| `uuid` (`features = ["v7"]`) | `1.29.3` | `Apache-2.0 OR MIT` | Identifiants `UUIDv7` ordonnés dans le temps | Tri chronologique naturel et clé primaire adaptée à SQLite |
+| `uuid` (`features = ["v7"]`) | `1.30.0` | `Apache-2.0 OR MIT` | Identifiants `UUIDv7` ordonnés dans le temps | Tri chronologique naturel et clé primaire adaptée à SQLite |
 | `tracing` | `0.1.45` | `MIT` | Instrumentation structurée | Diagnostics propres sans fuite de secrets |
 | `tracing-subscriber` | `0.3.24` | `MIT` | Initialisation des journaux dans les binaires | Standard pour `tracing` |
 | `cargo_metadata` | `0.23.1` | `MIT` | Inspection du graphe de dépendances dans `xtask` | Vérification automatisée des frontières hexagonales (`check-arch`) |
 | `directories` | `6.0.0` | `MIT OR Apache-2.0` | Résolution du dossier de données profil par OS | Emplacement standard XDG/AppData/Application Support pour `kaap.db` |
-| `rand` | `0.9.5` | `MIT OR Apache-2.0` | Génération CSPRNG de la clé maître SQLCipher | Initialisation locale automatique sans dépendre d'OpenSSL |
+| `rand` | `0.10.5` | `MIT OR Apache-2.0` | Génération CSPRNG de la clé maître SQLCipher | Initialisation locale automatique sans dépendre d'OpenSSL |
 | `secrecy` | `0.10.3` | `Apache-2.0 OR MIT` | Protection en mémoire des secrets et clés DB | Évite la copie non intentionnelle et efface à la libération |
 | `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | Mise à zéro mémoire explicite | Effacement sûr des tampons de secrets |
 | `async-imap` (`runtime-tokio`) | `0.12.0` | `MIT OR Apache-2.0` | Client IMAP asynchrone (ADR-0011) | Intégration native Tokio sans `async-std` |
@@ -49,7 +49,7 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | Consommation des streams `async-imap` | `TryStreamExt` pour collecter `FETCH` / `LIST` |
 | `chrono` | `0.4.46` | `MIT OR Apache-2.0` | Horodatages `INTERNALDATE` / RFC 2822 | Requis par `async-imap 0.12.0` et formatage dates CLI |
 | `clap` (`derive`) | `4.6.10` | `MIT OR Apache-2.0` | Parsing des sous-commandes de `kaap-cli` | Interface CLI typée pour `account add`, `sync`, `list` |
-| `rpassword` | `7.5.5` | `Apache-2.0` | Lecture masquée du mot de passe IMAP | Évite les mots de passe en arguments CLI ou variables d'environnement |
+| `rpassword` | `8.0.0` | `Apache-2.0` | Lecture masquée du mot de passe IMAP | Évite les mots de passe en arguments CLI ou variables d'environnement |
 
 ## Polices embarquées
 

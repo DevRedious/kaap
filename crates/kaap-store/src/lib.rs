@@ -6,12 +6,17 @@
 //! database calls on `tokio::task::spawn_blocking`.
 //!
 //! Allowed dependencies:
-//! `directories`, `kaap-core`, `kaap-domain`, `kaap-provider`, `rand`,
-//! `rusqlite`, `secrecy`, `thiserror`, `tokio`, `tracing`, `uuid`, `zeroize`.
+//! `argon2`, `chacha20poly1305`, `directories`, `kaap-core`, `kaap-domain`,
+//! `kaap-provider`, `rand`, `rusqlite`, `secrecy`, `thiserror`, `tokio`, `tracing`,
+//! `uuid`, `zeroize`.
 //!
 //! Forbidden imports:
 //! Must never import UI crates (`kaap-ui`, `dioxus`, `blitz-*`), mail rendering
 //! (`kaap-render`), secret keyring backends (`keyring`), or network protocol crates.
+
+mod recovery;
+#[cfg(test)]
+mod test_support;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -31,6 +36,12 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+pub use recovery::{
+    RECOVERY_FILE_NAME, RecoveryCode, RecoveryError, check_recovery_creation,
+    check_recovery_restore, create_recovery_file, pick_confirmation_groups, recovery_file_path,
+    restore_master_key,
+};
 
 /// Errors returned by the `SQLite` + `SQLCipher` storage adapter.
 #[derive(Debug, Error)]
@@ -180,6 +191,21 @@ const MIGRATIONS: &[Migration] = &[
 
 const MASTER_KEY_KIND: &str = "sqlcipher_master_key";
 
+/// Secret store identifier under which the profile master key is filed.
+fn profile_secret_id() -> AccountId {
+    AccountId::from_uuid(Uuid::nil())
+}
+
+/// Builds the statements that unlock a `SQLCipher` connection with `key`.
+fn key_pragma_sql(key: &SecretString) -> Zeroizing<String> {
+    let escaped_key = Zeroizing::new(key.expose_secret().replace('\'', "''"));
+    Zeroizing::new(format!(
+        "PRAGMA key = '{}';
+         PRAGMA cipher_compatibility = 4;",
+        *escaped_key
+    ))
+}
+
 /// Resolves the OS-appropriate database file path for the default KAAP profile.
 ///
 /// # Errors
@@ -223,7 +249,7 @@ pub async fn open_or_init_profile_store_at(
     }
 
     let db_exists = db_path.try_exists()?;
-    let profile_id = AccountId::from_uuid(Uuid::nil());
+    let profile_id = profile_secret_id();
     let key = if let Some(existing) = secrets
         .get_secret(profile_id, MASTER_KEY_KIND)
         .await
@@ -291,16 +317,12 @@ impl SqliteStore {
 
     fn open_connection(path: &Path, key: &SecretString) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
-        let escaped_key = Zeroizing::new(key.expose_secret().replace('\'', "''"));
-        let pragma_sql = Zeroizing::new(format!(
-            "PRAGMA key = '{}';
-             PRAGMA cipher_compatibility = 4;
-             PRAGMA foreign_keys = ON;
+        conn.execute_batch(&key_pragma_sql(key))?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
              PRAGMA recursive_triggers = ON;
              PRAGMA journal_mode = WAL;",
-            *escaped_key
-        ));
-        conn.execute_batch(&pragma_sql)?;
+        )?;
         Ok(conn)
     }
 
@@ -1088,8 +1110,8 @@ impl MailStore for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestSecretStore;
     use kaap_provider::SyncedMessage;
-    use std::collections::HashMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_secret() -> SecretString {
@@ -1647,57 +1669,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         Ok(())
-    }
-
-    #[derive(Default)]
-    struct TestSecretStore {
-        entries: Mutex<HashMap<(AccountId, String), String>>,
-    }
-
-    impl SecretStore for TestSecretStore {
-        fn get_secret<'a>(
-            &'a self,
-            account_id: AccountId,
-            kind: &'a str,
-        ) -> CoreFuture<'a, Option<SecretString>> {
-            Box::pin(async move {
-                let guard = self
-                    .entries
-                    .lock()
-                    .map_err(|err| CoreError::SecretStore(err.to_string()))?;
-                Ok(guard
-                    .get(&(account_id, kind.to_string()))
-                    .map(|val| SecretString::from(val.as_str())))
-            })
-        }
-
-        fn set_secret<'a>(
-            &'a self,
-            account_id: AccountId,
-            kind: &'a str,
-            value: &'a SecretString,
-        ) -> CoreFuture<'a, ()> {
-            Box::pin(async move {
-                self.entries
-                    .lock()
-                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
-                    .insert(
-                        (account_id, kind.to_string()),
-                        value.expose_secret().to_string(),
-                    );
-                Ok(())
-            })
-        }
-
-        fn delete_secret<'a>(&'a self, account_id: AccountId, kind: &'a str) -> CoreFuture<'a, ()> {
-            Box::pin(async move {
-                self.entries
-                    .lock()
-                    .map_err(|err| CoreError::SecretStore(err.to_string()))?
-                    .remove(&(account_id, kind.to_string()));
-                Ok(())
-            })
-        }
     }
 
     #[tokio::test]

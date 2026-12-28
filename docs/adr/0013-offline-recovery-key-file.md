@@ -74,10 +74,21 @@ La clé déchiffrée n'est écrite dans le trousseau qu'après avoir ouvert la b
 
 ### Parcours dans `kaap-cli`
 
-- `kaap-cli recovery create [--replace]` : affiche le code une seule fois, demande de ressaisir deux groupes tirés au hasard (trois essais par groupe), puis écrit `recovery.key` seulement après cette confirmation.
+- `kaap-cli recovery create [--replace]` : affiche le code une seule fois, demande de ressaisir deux groupes tirés au hasard (trois essais par groupe), puis écrit `recovery.key` seulement après cette confirmation. Une fois le fichier écrit, la commande conseille d'effacer l'écran et l'historique du terminal, où le code reste visible.
 - `kaap-cli recovery restore` : le code est saisi de façon masquée, jamais en argument de commande.
 - `kaap-cli account add` propose le même parcours après l'ajout du premier compte d'un profil. En cas de refus ou d'abandon, le profil reste utilisable et un avertissement indique la commande à lancer plus tard.
 - Le code n'est jamais affiché si l'entrée ou la sortie standard n'est pas un terminal.
+
+### Ancien fichier `recovery.key` resté à côté d'une nouvelle base
+
+Le fichier et la base ne fonctionnent qu'en paire. Si l'utilisateur déplace ou supprime une base dont la clé est perdue, puis crée un nouveau profil au même endroit, l'ancien `recovery.key` peut rester sur place : il ne correspond pas à la nouvelle base, mais il reste le seul moyen de rouvrir l'ancienne.
+
+KAAP ne peut pas savoir à quelle base appartient un fichier sans le code. Il ne supprime et ne remplace donc jamais ce fichier de lui-même :
+
+- le message de `MasterKeyMissing` conseille de déplacer la base avec son `recovery.key`, et de déplacer plutôt que de supprimer ;
+- après l'ajout du premier compte, si un `recovery.key` est déjà présent, `kaap-cli account add` ne propose pas de nouveau code et n'écrit rien. Il affiche un avertissement : le fichier peut venir d'une ancienne base, il faut le ranger avec elle, puis lancer `kaap-cli recovery create` ;
+- sans `--replace`, `recovery create` refuse d'écrire et prévient que le remplacement rendrait l'ancienne base irrécupérable si le fichier lui appartenait ;
+- une restauration tentée avec cet ancien fichier échoue sans rien modifier (`KeyDoesNotOpenDatabase`), puisque la clé déchiffrée n'ouvre pas la nouvelle base.
 
 ## Alternatives envisagées
 
@@ -101,6 +112,10 @@ La clé déchiffrée n'est écrite dans le trousseau qu'après avoir ouvert la b
 - **Avantages** : évolutions sans nouvelle version de format.
 - **Inconvénients** : surface d'analyse plus large sur un fichier que l'attaquant peut forger. Un format de taille fixe se valide entièrement avant toute allocation, et l'octet de version suffit pour évoluer.
 
+### Lier le fichier à sa base par un identifiant en clair
+- **Avantages** : KAAP pourrait détecter sans le code qu'un `recovery.key` appartient à une autre base, et le dire avec certitude.
+- **Inconvénients** : il faudrait un identifiant lisible sans la clé, donc stocké hors de la base chiffrée, dans un fichier de plus à garder cohérent. L'avertissement systématique et le refus d'écraser couvrent le risque sans changer le format.
+
 ### Faire tourner la clé maître à chaque `--replace`
 - **Avantages** : une ancienne copie de `recovery.key` deviendrait inutile.
 - **Inconvénients** : il faudrait rechiffrer toute la base (`PRAGMA rekey`), opération longue et risquée en cas d'interruption. Reporté : la limite est documentée dans le modèle de menaces.
@@ -112,4 +127,6 @@ La clé déchiffrée n'est écrite dans le trousseau qu'après avoir ouvert la b
 - Remplacer `recovery.key` n'invalide pas ses anciennes copies : avec l'ancien code, une ancienne copie ouvre toujours la base tant que la clé maître n'a pas changé (voir [THREAT_MODEL.md](../security/THREAT_MODEL.md), menace 8).
 - Chaque création ou restauration mobilise 64 Mio de mémoire le temps de la dérivation.
 - Deux dépendances RustCrypto s'ajoutent à `kaap-store` : `argon2` et `chacha20poly1305` (voir [DEPENDENCIES.md](../architecture/DEPENDENCIES.md)).
+- Un ancien `recovery.key` n'est jamais supprimé ni remplacé automatiquement. C'est à l'utilisateur de le ranger avec la base à laquelle il appartient.
+- Le code reste visible dans le terminal après la création. KAAP conseille d'effacer l'écran et l'historique, sans pouvoir le garantir.
 - Restent à faire : l'écran de création et de restauration dans `kaap-ui` ([#16](https://github.com/DevRedious/kaap/issues/16)) et, si le besoin se confirme, la rotation de la clé maître.

@@ -12,7 +12,7 @@ KAAP manipule des secrets critiques : mots de passe IMAP/SMTP, refresh tokens et
 Déléguer la conservation des secrets au trousseau natif du système d'exploitation derrière le port `SecretStore` via l'écosystème **`keyring`** (`keyring-core` et backends natifs : Secret Service sous Linux, Keychain sous macOS et iOS, Credential Manager sous Windows, Android Keystore sous Android) :
 
 - **En v0.1 (desktop Linux)** : un service compatible `org.freedesktop.secrets` (Secret Service, ex. GNOME Keyring ou KWallet) est obligatoire. S'il est absent ou verrouillé, KAAP refuse l'enregistrement des secrets et affiche un message d'erreur explicite guidant l'utilisateur.
-- **En v0.2** : ajout d'un coffre chiffré local optionnel, à activer explicitement par l'utilisateur pour les environnements Linux dépourvus de Secret Service, protégé par un mot de passe maître (`Argon2id` + `ChaCha20-Poly1305`).
+- **En v0.2** : ajout d'un coffre chiffré local optionnel, à activer explicitement par l'utilisateur pour les environnements Linux dépourvus de Secret Service, protégé par un mot de passe maître (`Argon2id` + `XChaCha20-Poly1305`). `XChaCha20-Poly1305` est retenu pour son nonce de 192 bits, qui peut être tiré au hasard à chaque chiffrement sans risque pratique de collision.
 
 ## Alternatives envisagées
 

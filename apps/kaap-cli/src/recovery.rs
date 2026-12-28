@@ -109,6 +109,10 @@ pub(crate) async fn run_recovery_creation(
         .await
         .map_err(|err| anyhow!(format_recovery_error(&err)))?;
     terminal.show(&format!("Recovery file written: {}", written.display()))?;
+    terminal.show(
+        "The code is still visible above: clear the screen and the terminal scrollback \
+         (and any session log) once it is written down.",
+    )?;
     if replace {
         terminal.show(
             "Note: an older copy of 'recovery.key' still opens the database with the old code. \
@@ -165,8 +169,9 @@ pub(crate) async fn offer_recovery_after_first_account(
     secrets: &dyn SecretStore,
     terminal: &mut dyn RecoveryTerminal,
 ) -> Result<()> {
-    if recovery_file_path(db_path).try_exists().unwrap_or(false) {
-        return Ok(());
+    let existing = recovery_file_path(db_path);
+    if existing.try_exists().unwrap_or(false) {
+        return terminal.show(&stale_recovery_file_warning(&existing));
     }
     if !terminal.is_interactive() {
         return terminal.show(&no_recovery_warning("this session is not a terminal"));
@@ -186,6 +191,18 @@ pub(crate) async fn offer_recovery_after_first_account(
         }
         Err(err) => terminal.show(&no_recovery_warning(&err.to_string())),
     }
+}
+
+/// Warning shown when a recovery file is already present next to a profile that just
+/// received its first account. Nothing is deleted or replaced automatically.
+fn stale_recovery_file_warning(path: &Path) -> String {
+    format!(
+        "WARNING: a recovery file already exists at '{}'. It may belong to a previous \
+         database and may not open this one. No recovery code was created and the file was \
+         left untouched. Move it next to the database it belongs to (keep them together), \
+         then run `kaap-cli recovery create` for this profile.",
+        path.display()
+    )
 }
 
 fn no_recovery_warning(reason: &str) -> String {
@@ -209,7 +226,10 @@ pub(crate) fn format_recovery_error(err: &RecoveryError) -> String {
         ),
         RecoveryError::RecoveryFileExists { path } => format!(
             "a recovery file already exists at '{}': pass --replace to issue a new code \
-             (the previous code will stop working with the new file)",
+             (the previous code will stop working with the new file). Careful: if that file \
+             belongs to a previous database, replacing it makes that database unrecoverable. \
+             In that case move the file next to its database first, then run \
+             `kaap-cli recovery create` without --replace",
             path.display()
         ),
         RecoveryError::MasterKeyMissing => "the master key is missing from the OS keyring: run \
@@ -446,6 +466,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creation_advises_to_clear_the_screen_after_confirmation() -> Result<()> {
+        let profile = TempProfile::new();
+        let secrets = MemorySecrets::default();
+        profile.init(&secrets).await?;
+
+        let mut confirmed = ScriptedTerminal::new(true, Groups::Correct);
+        run_recovery_creation(&profile.db_path, &secrets, false, &mut confirmed).await?;
+        let advice = confirmed
+            .shown
+            .iter()
+            .position(|line| line.contains("clear the screen") && line.contains("scrollback"))
+            .context("no advice to clear the screen")?;
+        let written = confirmed
+            .shown
+            .iter()
+            .position(|line| line.starts_with("Recovery file written"))
+            .context("no confirmation of the written file")?;
+        assert!(advice > written);
+
+        std::fs::remove_file(profile.recovery_file())?;
+        let mut abandoned = ScriptedTerminal::new(true, Groups::Wrong);
+        run_recovery_creation(&profile.db_path, &secrets, false, &mut abandoned).await?;
+        assert!(!abandoned.output().contains("Recovery file written"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn creation_without_confirmation_writes_nothing() -> Result<()> {
         let profile = TempProfile::new();
         let secrets = MemorySecrets::default();
@@ -613,5 +660,109 @@ mod tests {
         assert!(!profile.recovery_file().try_exists()?);
         drop(open_or_init_profile_store_at(&profile.db_path, &secrets).await?);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn offer_warns_and_leaves_an_existing_recovery_file_untouched() -> Result<()> {
+        let profile = TempProfile::new();
+        let secrets = MemorySecrets::default();
+        profile.init(&secrets).await?;
+        let mut first = ScriptedTerminal::new(true, Groups::Correct);
+        run_recovery_creation(&profile.db_path, &secrets, false, &mut first).await?;
+        let original = std::fs::read(profile.recovery_file())?;
+
+        let mut terminal = ScriptedTerminal::new(true, Groups::Correct);
+        offer_recovery_after_first_account(&profile.db_path, &secrets, &mut terminal).await?;
+
+        let output = terminal.output();
+        assert!(output.contains("WARNING"));
+        assert!(output.contains("previous database"));
+        assert!(output.contains("kaap-cli recovery create"));
+        assert_eq!(terminal.code_display_count(), 0);
+        assert_eq!(terminal.visible_prompts, Vec::<String>::new());
+        assert_eq!(std::fs::read(profile.recovery_file())?, original);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_recovery_file_survives_a_new_profile_at_the_same_place() -> Result<()> {
+        // An old profile with its recovery file.
+        let profile = TempProfile::new();
+        let old_secrets = MemorySecrets::default();
+        profile.init(&old_secrets).await?;
+        let mut old_terminal = ScriptedTerminal::new(true, Groups::Correct);
+        run_recovery_creation(&profile.db_path, &old_secrets, false, &mut old_terminal).await?;
+        let old_code = old_terminal
+            .displayed_code()
+            .context("no code was displayed")?;
+        let old_file = std::fs::read(profile.recovery_file())?;
+
+        // The keyring is lost and the user moves the database away to start fresh,
+        // leaving recovery.key behind.
+        let archive = TempProfile::new();
+        std::fs::create_dir_all(&archive.dir)?;
+        std::fs::rename(&profile.db_path, &archive.db_path)?;
+
+        // A new profile is created at the same place, with a new master key.
+        let new_secrets = MemorySecrets::default();
+        profile.init(&new_secrets).await?;
+
+        // After the first account, the stale file triggers a warning and stays intact.
+        let mut offer = ScriptedTerminal::new(true, Groups::Correct);
+        offer_recovery_after_first_account(&profile.db_path, &new_secrets, &mut offer).await?;
+        assert!(offer.output().contains("WARNING"));
+        assert!(offer.output().contains("previous database"));
+        assert_eq!(offer.code_display_count(), 0);
+        assert_eq!(std::fs::read(profile.recovery_file())?, old_file);
+
+        // Creating without --replace is refused, with a warning about the old database.
+        let mut refused = ScriptedTerminal::new(true, Groups::Correct);
+        let err = run_recovery_creation(&profile.db_path, &new_secrets, false, &mut refused)
+            .await
+            .err()
+            .context("expected a refusal without --replace")?;
+        assert!(err.to_string().contains("--replace"));
+        assert!(err.to_string().contains("unrecoverable"));
+        assert_eq!(refused.code_display_count(), 0);
+        assert_eq!(std::fs::read(profile.recovery_file())?, old_file);
+
+        // The stale file does not open the new database, and nothing changes.
+        let lost = MemorySecrets::default();
+        let mut wrong_base = ScriptedTerminal::new(true, Groups::Correct);
+        wrong_base.hidden_answers.push_back(old_code.clone());
+        let err = run_recovery_restore(&profile.db_path, &lost, &mut wrong_base)
+            .await
+            .err()
+            .context("expected the stale file to be rejected")?;
+        assert!(err.to_string().contains("does not open this database"));
+        assert_eq!(lost.len(), 0);
+        assert_eq!(std::fs::read(profile.recovery_file())?, old_file);
+
+        // Moved next to the old database, the untouched file still recovers it.
+        std::fs::rename(profile.recovery_file(), archive.recovery_file())?;
+        let recovered = MemorySecrets::default();
+        let mut restore = ScriptedTerminal::new(true, Groups::Correct);
+        restore.hidden_answers.push_back(old_code);
+        run_recovery_restore(&archive.db_path, &recovered, &mut restore).await?;
+        assert_eq!(recovered.len(), 1);
+        drop(open_or_init_profile_store_at(&archive.db_path, &recovered).await?);
+
+        // The new profile can now get its own recovery file.
+        let mut created = ScriptedTerminal::new(true, Groups::Correct);
+        let outcome =
+            run_recovery_creation(&profile.db_path, &new_secrets, false, &mut created).await?;
+        assert_eq!(outcome, CreationOutcome::Created(profile.recovery_file()));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_file_exists_message_warns_about_the_previous_database() {
+        let rendered = format_recovery_error(&RecoveryError::RecoveryFileExists {
+            path: PathBuf::from("/tmp/kaap-profile/recovery.key"),
+        });
+        assert!(rendered.contains("/tmp/kaap-profile/recovery.key"));
+        assert!(rendered.contains("--replace"));
+        assert!(rendered.contains("unrecoverable"));
+        assert!(rendered.contains("move the file next to its database"));
     }
 }

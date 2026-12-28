@@ -300,8 +300,10 @@ fn format_store_open_error(err: &StoreError) -> String {
         StoreError::MasterKeyMissing { db_path } => format!(
             "cannot unlock existing encrypted database at '{}': its SQLCipher master key is missing \
              from the OS keyring. Unlock the keyring and retry, or run `kaap-cli recovery restore` with \
-             your offline recovery code. To start fresh without recovering local data, move or \
-             remove that database file first.",
+             your offline recovery code. To start fresh without recovering local data, move that \
+             database file to another folder first, together with its 'recovery.key' file: they \
+             only work as a pair. Prefer moving them over deleting them, since a deleted database \
+             cannot be recovered.",
             db_path.display()
         ),
         other => format!("failed to open encrypted local profile store: {other}"),
@@ -951,5 +953,8 @@ mod tests {
         assert!(rendered.contains("/tmp/kaap-profile/kaap.db"));
         assert!(rendered.contains("keyring"));
         assert!(rendered.contains("kaap-cli recovery restore"));
+        assert!(rendered.contains("recovery.key"));
+        assert!(rendered.contains("together"));
+        assert!(rendered.contains("Prefer moving them over deleting them"));
     }
 }

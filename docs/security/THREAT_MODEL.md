@@ -92,7 +92,8 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 **Scénario** : le code de récupération est photographié, copié dans un gestionnaire de notes synchronisé ou retrouvé sur papier par un tiers, qui obtient aussi le fichier `recovery.key` et la base (poste volé, sauvegarde non chiffrée). À l'inverse, l'utilisateur perd son code puis son trousseau OS (réinstallation, profil supprimé).
 
 **Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.2) :
-- Le code est généré à l'initialisation du profil, affiché une seule fois et jamais stocké en clair.
+- Le code est généré à l'initialisation du profil par le générateur aléatoire cryptographique du système, avec au moins 128 bits d'entropie, affiché une seule fois et jamais stocké en clair.
+- `Argon2id` renchérit chaque essai mais ne sauve pas un code faible : c'est l'entropie du code qui rend la recherche hors ligne impraticable.
 - Le fichier `recovery.key` ne contient que la clé maître chiffrée par `XChaCha20-Poly1305`, avec une clé dérivée du code par `Argon2id` : sans le code, il ne révèle rien, et la dérivation coûteuse freine une attaque par force brute.
 - Le code seul ne suffit pas : il faut aussi `recovery.key` et la base. L'utilisateur est invité à conserver le code hors de l'appareil.
 - Si le fichier de base existe mais que la clé est absente du trousseau, KAAP refuse de régénérer une clé (`StoreError::MasterKeyMissing`) et n'écrase rien.

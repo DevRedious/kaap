@@ -23,6 +23,15 @@ ignore = [
     #   inconditionnelle de chrono pour INTERNALDATE. A reevaluer lors d'une future montee d'async-imap.
     # revoir au plus tard le 2027-06-01
     "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0724 (zbus : un champ d'en-tete inconnu coupe le programme du bus D-Bus) :
+    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus 4.4.0
+    # Raison : deni de service local limite au pont d'accessibilite AT-SPI2 sur le bus de session
+    #   (aucune fuite ni execution de code) ; aucune version 4.x corrigee et aucune mise a jour
+    #   compatible sous blitz-shell 0.2.3. La branche 5.x utilisee par le trousseau
+    #   (keyring -> secret-service) est corrigee en 5.19.1 dans Cargo.lock.
+    # revoir au plus tard le 2027-03-01
+    "RUSTSEC-2026-0724",
 ]
 
 [licenses]

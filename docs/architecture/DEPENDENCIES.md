@@ -40,6 +40,8 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | `rand` | `0.10.5` | `MIT OR Apache-2.0` | Génération CSPRNG de la clé maître SQLCipher | Initialisation locale automatique sans dépendre d'OpenSSL |
 | `secrecy` | `0.10.3` | `Apache-2.0 OR MIT` | Protection en mémoire des secrets et clés DB | Évite la copie non intentionnelle et efface à la libération |
 | `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | Mise à zéro mémoire explicite | Effacement sûr des tampons de secrets |
+| `argon2` (`alloc`, `zeroize`) | `0.6.0` | `MIT OR Apache-2.0` | Dérivation Argon2id de la clé qui scelle `recovery.key` (ADR-0013) | RustCrypto en Rust pur, sans les features par défaut (`password-hash`, `getrandom`) |
+| `chacha20poly1305` (`zeroize`) | `0.11.0` | `Apache-2.0 OR MIT` | Chiffrement authentifié XChaCha20-Poly1305 de la clé maître (ADR-0013) | RustCrypto en Rust pur, chiffrement en place sans allocation, nonce de 192 bits |
 | `async-imap` (`runtime-tokio`) | `0.12.0` | `MIT OR Apache-2.0` | Client IMAP asynchrone (ADR-0011) | Intégration native Tokio sans `async-std` |
 | `imap-proto` | `0.17.0` | `MIT OR Apache-2.0` | Structures `ENVELOPE`, `BODYSTRUCTURE`, `SPECIAL-USE` | Décodage typé des réponses IMAP et tests unitaires purs |
 | `tokio-rustls` (`ring`) | `0.26.6` | `MIT OR Apache-2.0` | Adaptateur TLS asynchrone pour Tokio | Chiffrement `IMAPS` / `STARTTLS` sans OpenSSL |

@@ -475,28 +475,31 @@ impl Header {
             return Err(RecoveryError::MalformedFile);
         }
         let params = KdfParams {
-            memory_kib: read_u32_le(raw, 12),
-            passes: read_u32_le(raw, 16),
-            lanes: read_u32_le(raw, 20),
+            memory_kib: read_u32_le(raw, 12)?,
+            passes: read_u32_le(raw, 16)?,
+            lanes: read_u32_le(raw, 20)?,
         };
         params.check_bounds()?;
 
-        let mut salt = [0_u8; SALT_LEN];
-        salt.copy_from_slice(&raw[24..40]);
-        let mut nonce = [0_u8; NONCE_LEN];
-        nonce.copy_from_slice(&raw[40..64]);
         Ok(Self {
             params,
-            salt,
-            nonce,
+            salt: fixed_bytes(&raw[24..40])?,
+            nonce: fixed_bytes(&raw[40..64])?,
         })
     }
 }
 
-fn read_u32_le(raw: &[u8; HEADER_LEN], offset: usize) -> u32 {
-    let mut bytes = [0_u8; 4];
-    bytes.copy_from_slice(&raw[offset..offset + 4]);
-    u32::from_le_bytes(bytes)
+/// Copies `bytes` into an array of exactly `N` bytes.
+fn fixed_bytes<const N: usize>(bytes: &[u8]) -> Result<[u8; N], RecoveryError> {
+    bytes.try_into().map_err(|_| RecoveryError::MalformedFile)
+}
+
+fn read_u32_le(raw: &[u8; HEADER_LEN], offset: usize) -> Result<u32, RecoveryError> {
+    let bytes = raw
+        .get(offset..)
+        .and_then(|rest| rest.first_chunk::<4>())
+        .ok_or(RecoveryError::MalformedFile)?;
+    Ok(u32::from_le_bytes(*bytes))
 }
 
 fn normalize(input: &str, expected_len: usize) -> Result<Zeroizing<String>, RecoveryError> {
@@ -549,14 +552,12 @@ fn seal(
     code: &RecoveryCode,
     params: KdfParams,
 ) -> Result<[u8; FILE_LEN], RecoveryError> {
-    let mut header = Header {
-        params,
-        salt: [0_u8; SALT_LEN],
-        nonce: [0_u8; NONCE_LEN],
-    };
     let mut rng = rand::rng();
-    rng.fill(&mut header.salt[..]);
-    rng.fill(&mut header.nonce[..]);
+    let header = Header {
+        params,
+        salt: rng.random::<[u8; SALT_LEN]>(),
+        nonce: rng.random::<[u8; NONCE_LEN]>(),
+    };
     let aad = header.encode();
 
     let key = derive_key(code, &header.salt, params)?;
@@ -578,17 +579,16 @@ fn unseal(
     sealed: &[u8; FILE_LEN],
     code: &RecoveryCode,
 ) -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, RecoveryError> {
-    let mut aad = [0_u8; HEADER_LEN];
-    aad.copy_from_slice(&sealed[..HEADER_LEN]);
+    let aad: [u8; HEADER_LEN] = fixed_bytes(&sealed[..HEADER_LEN])?;
     let header = Header::parse(&aad)?;
 
     let key = derive_key(code, &header.salt, header.params)?;
     let cipher =
         XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| RecoveryError::KeyDerivation)?;
-    let mut buffer = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
-    buffer.copy_from_slice(&sealed[HEADER_LEN..HEADER_LEN + MASTER_KEY_LEN]);
-    let mut tag_bytes = [0_u8; TAG_LEN];
-    tag_bytes.copy_from_slice(&sealed[HEADER_LEN + MASTER_KEY_LEN..]);
+    let mut buffer = Zeroizing::new(fixed_bytes::<MASTER_KEY_LEN>(
+        &sealed[HEADER_LEN..HEADER_LEN + MASTER_KEY_LEN],
+    )?);
+    let tag_bytes: [u8; TAG_LEN] = fixed_bytes(&sealed[HEADER_LEN + MASTER_KEY_LEN..])?;
 
     cipher
         .decrypt_inout_detached(
@@ -894,9 +894,9 @@ mod tests {
         let sealed = seal(&master_key, &code, KdfParams::DEFAULT)?;
         assert_eq!(sealed.len(), FILE_LEN);
         assert_eq!(sealed[..8], MAGIC);
-        assert_eq!(read_u32_le(&header_of(&sealed), 12), 64 * 1024);
-        assert_eq!(read_u32_le(&header_of(&sealed), 16), 3);
-        assert_eq!(read_u32_le(&header_of(&sealed), 20), 1);
+        assert_eq!(read_u32_le(&header_of(&sealed)?, 12)?, 64 * 1024);
+        assert_eq!(read_u32_le(&header_of(&sealed)?, 16)?, 3);
+        assert_eq!(read_u32_le(&header_of(&sealed)?, 20)?, 1);
         assert_ne!(
             sealed[HEADER_LEN..HEADER_LEN + MASTER_KEY_LEN],
             master_key[..]
@@ -910,10 +910,8 @@ mod tests {
         Ok(())
     }
 
-    fn header_of(sealed: &[u8; FILE_LEN]) -> [u8; HEADER_LEN] {
-        let mut header = [0_u8; HEADER_LEN];
-        header.copy_from_slice(&sealed[..HEADER_LEN]);
-        header
+    fn header_of(sealed: &[u8; FILE_LEN]) -> Result<[u8; HEADER_LEN], RecoveryError> {
+        fixed_bytes(&sealed[..HEADER_LEN])
     }
 
     #[test]

@@ -26,7 +26,7 @@ use kaap_domain::{
 use kaap_provider::{
     ImapEndpoint, ImapMessageId, ImapTlsMode, RemoteMessageId, SyncCursor, SyncDelta,
 };
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 use uuid::Uuid;

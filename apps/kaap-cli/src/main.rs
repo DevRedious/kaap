@@ -1,5 +1,6 @@
 //! Developer CLI (`kaap-cli`) for configuring IMAP accounts, triggering
-//! local-first synchronization, and listing locally stored message summaries.
+//! local-first synchronization, listing locally stored message summaries, and
+//! managing the offline recovery code of the local profile.
 //!
 //! Role:
 //! Thin binary composition root assembling `kaap-store`, `kaap-secrets`,
@@ -10,6 +11,9 @@
 //! `kaap-provider-imap`, `kaap-secrets`, `kaap-store`, `rpassword`, `secrecy`,
 //! `tokio`, `tracing`, `tracing-subscriber`.
 
+mod recovery;
+
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
@@ -26,7 +30,12 @@ use kaap_provider::{
 };
 use kaap_provider_imap::ImapProvider;
 use kaap_secrets::KeyringSecretStore;
-use kaap_store::{SqliteStore, StoreError, default_profile_db_path, open_or_init_profile_store};
+use kaap_store::{SqliteStore, StoreError, default_profile_db_path, open_or_init_profile_store_at};
+
+use crate::recovery::{
+    CreationOutcome, RecoveryTerminal, StdTerminal, offer_recovery_after_first_account,
+    run_recovery_creation, run_recovery_restore,
+};
 
 const IMAP_PASSWORD_SECRET_KIND: &str = "imap_password";
 
@@ -48,6 +57,26 @@ enum TopCommand {
     Sync,
     /// List locally stored messages (offline only, zero network calls).
     List(ListArgs),
+    /// Manage the offline recovery code of the local profile.
+    Recovery {
+        #[command(subcommand)]
+        command: RecoveryCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecoveryCommand {
+    /// Show a new recovery code once and write the recovery file after confirmation.
+    Create(RecoveryCreateArgs),
+    /// Restore the master key in the OS keyring from the recovery code (typed hidden).
+    Restore,
+}
+
+#[derive(Debug, Args)]
+struct RecoveryCreateArgs {
+    /// Replace an existing recovery file with one sealed by a new code.
+    #[arg(long)]
+    replace: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -87,6 +116,10 @@ async fn main() -> Result<()> {
         },
         TopCommand::Sync => cmd_sync().await,
         TopCommand::List(args) => cmd_list(args).await,
+        TopCommand::Recovery { command } => match command {
+            RecoveryCommand::Create(args) => cmd_recovery_create(args).await,
+            RecoveryCommand::Restore => cmd_recovery_restore().await,
+        },
     }
 }
 
@@ -112,8 +145,9 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
         bail!("IMAP password cannot be empty");
     }
 
+    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
+    let store = Arc::new(open_profile_store(&db_path, secrets.as_ref()).await?);
 
     let existing_accounts = store
         .list_accounts()
@@ -127,6 +161,7 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
                 .eq_ignore_ascii_case(address.as_str())
     });
     let is_new_account = existing_account.is_none();
+    let is_first_account = existing_accounts.is_empty();
     let account_id = existing_account.map_or_else(AccountId::new, Account::id);
 
     let account = Account::new(
@@ -156,7 +191,6 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
     )
     .await?;
 
-    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
     println!(
         "Account verified and saved: {} ({}) via {}:{} (TLS: {:?})",
         account.address().as_str(),
@@ -166,7 +200,30 @@ async fn cmd_account_add(args: AccountAddArgs) -> Result<()> {
         endpoint.tls_mode
     );
     println!("Encrypted store: {}", db_path.display());
+
+    if is_first_account {
+        offer_recovery_after_first_account(&db_path, secrets.as_ref(), &mut StdTerminal).await?;
+    }
     Ok(())
+}
+
+async fn cmd_recovery_create(args: RecoveryCreateArgs) -> Result<()> {
+    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
+    let secrets = KeyringSecretStore::default();
+    match run_recovery_creation(&db_path, &secrets, args.replace, &mut StdTerminal).await? {
+        CreationOutcome::Created(_) => Ok(()),
+        CreationOutcome::Abandoned => bail!("recovery code not confirmed: nothing was written"),
+    }
+}
+
+async fn cmd_recovery_restore() -> Result<()> {
+    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
+    let secrets = KeyringSecretStore::default();
+    let mut terminal = StdTerminal;
+    if !terminal.is_interactive() {
+        bail!("the recovery code must be typed in a terminal (no pipe, no redirection)");
+    }
+    run_recovery_restore(&db_path, &secrets, &mut terminal).await
 }
 
 fn build_staged_imap_provider(
@@ -232,8 +289,8 @@ async fn rollback_new_account(store: &dyn MailStore, account_id: AccountId, is_n
     }
 }
 
-async fn open_profile_store(secrets: &dyn SecretStore) -> Result<SqliteStore> {
-    open_or_init_profile_store(secrets)
+async fn open_profile_store(db_path: &Path, secrets: &dyn SecretStore) -> Result<SqliteStore> {
+    open_or_init_profile_store_at(db_path, secrets)
         .await
         .map_err(|err| anyhow::anyhow!(format_store_open_error(&err)))
 }
@@ -242,8 +299,9 @@ fn format_store_open_error(err: &StoreError) -> String {
     match err {
         StoreError::MasterKeyMissing { db_path } => format!(
             "cannot unlock existing encrypted database at '{}': its SQLCipher master key is missing \
-             from the OS keyring. Unlock or restore the keyring entry before retrying; to start fresh \
-             without recovering local data, move or remove that database file first.",
+             from the OS keyring. Unlock the keyring and retry, or run `kaap-cli recovery restore` with \
+             your offline recovery code. To start fresh without recovering local data, move or \
+             remove that database file first.",
             db_path.display()
         ),
         other => format!("failed to open encrypted local profile store: {other}"),
@@ -251,8 +309,9 @@ fn format_store_open_error(err: &StoreError) -> String {
 }
 
 async fn cmd_sync() -> Result<()> {
+    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = Arc::new(open_profile_store(secrets.as_ref()).await?);
+    let store = Arc::new(open_profile_store(&db_path, secrets.as_ref()).await?);
     let accounts: Vec<Account> = store
         .list_accounts()
         .await
@@ -287,8 +346,9 @@ async fn cmd_sync() -> Result<()> {
 }
 
 async fn cmd_list(args: ListArgs) -> Result<()> {
+    let db_path = default_profile_db_path().context("failed to resolve profile DB path")?;
     let secrets = Arc::new(KeyringSecretStore::default());
-    let store = open_profile_store(secrets.as_ref()).await?;
+    let store = open_profile_store(&db_path, secrets.as_ref()).await?;
 
     let accounts = store
         .list_accounts()
@@ -828,6 +888,23 @@ mod tests {
             }
         ));
 
+        let create = Cli::try_parse_from(["kaap-cli", "recovery", "create", "--replace"])?;
+        assert!(matches!(
+            create.command,
+            TopCommand::Recovery {
+                command: RecoveryCommand::Create(RecoveryCreateArgs { replace: true })
+            }
+        ));
+        let restore = Cli::try_parse_from(["kaap-cli", "recovery", "restore"])?;
+        assert!(matches!(
+            restore.command,
+            TopCommand::Recovery {
+                command: RecoveryCommand::Restore
+            }
+        ));
+        // The recovery code is never accepted as a command-line argument.
+        assert!(Cli::try_parse_from(["kaap-cli", "recovery", "restore", "ABCD"]).is_err());
+
         let list = Cli::try_parse_from(["kaap-cli", "list", "--limit", "10"])?;
         assert!(matches!(
             list.command,
@@ -873,5 +950,6 @@ mod tests {
         let rendered = format_store_open_error(&err);
         assert!(rendered.contains("/tmp/kaap-profile/kaap.db"));
         assert!(rendered.contains("keyring"));
+        assert!(rendered.contains("kaap-cli recovery restore"));
     }
 }

@@ -24,7 +24,7 @@ Objectif : introduire un premier fournisseur moderne par API et généraliser l'
 - Adaptateur Gmail s'appuyant sur Gmail API, OAuth 2.0 avec PKCE et synchronisation incrémentale via `historyId`.
 - Gestion de plusieurs comptes simultanés (combinaison IMAP/SMTP et Gmail) dans des vues unifiées ou filtrées par compte.
 - Renouvellement silencieux et sécurisé des jetons OAuth via le trousseau système.
-- Ajout d'un coffre local optionnel activable explicitement par l'utilisateur sous Linux sans Secret Service, protégé par mot de passe maître (`Argon2id` + `ChaCha20-Poly1305`).
+- Ajout d'un coffre local optionnel activable explicitement par l'utilisateur sous Linux sans Secret Service, protégé par mot de passe maître (`Argon2id` + `XChaCha20-Poly1305`).
 
 ### v0.3 : Microsoft Graph
 

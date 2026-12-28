@@ -20,7 +20,7 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 **Scénario** : exfiltration d'un refresh token OAuth, d'un mot de passe ou de la clé SQLCipher via la lecture de la base locale, d'un fichier de configuration, des journaux applicatifs ou d'une capture d'écran de diagnostic.
 
 **Mesures** :
-- Stockage exclusif des secrets et de la clé SQLCipher dans le trousseau natif du système d'exploitation via `kaap-secrets-keyring` (voir [ADR-0006](../adr/0006-os-keyring-secret-storage.md)), avec obligation de Secret Service sous Linux en v0.1 et coffre local optionnel `Argon2id` + `ChaCha20-Poly1305` en v0.2.
+- Stockage exclusif des secrets et de la clé SQLCipher dans le trousseau natif du système d'exploitation via `kaap-secrets-keyring` (voir [ADR-0006](../adr/0006-os-keyring-secret-storage.md)), avec obligation de Secret Service sous Linux en v0.1 et coffre local optionnel `Argon2id` + `XChaCha20-Poly1305` en v0.2.
 - Interdiction formelle d'écrire des jetons, mots de passe ou en-têtes `Authorization` dans SQLite, dans les fichiers de configuration en clair ou dans les logs.
 - Utilisation du flux OAuth 2.0 avec PKCE sur desktop et mobile, sans secret client embarqué lorsque le fournisseur le permet, et demande de scopes minimaux.
 - Révocation explicite des jetons côté fournisseur lors de la suppression d'un compte quand l'API le supporte.

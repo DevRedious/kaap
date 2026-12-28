@@ -66,3 +66,35 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 - Connexions chiffrées obligatoires (TLS 1.2/1.3 avec validation stricte des certificats système, pas de contournement ni de rétrogradation en clair non autorisée).
 - Chiffrement complet au repos de la base SQLite et de l'index FTS5 via **SQLCipher** ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)).
 - Isolation des fichiers applicatifs dans les répertoires standard XDG / système avec permissions restrictives.
+
+### 6. Session locale oubliée ou partagée
+
+**Scénario** : KAAP reste ouvert sur un poste déverrouillé, prêté ou partagé entre plusieurs personnes. Un tiers présent devant l'écran lit les messages, déclenche une réinitialisation de mot de passe sur un service tiers et en récupère le lien dans la boîte de réception.
+
+**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règles A.3 à A.5) :
+- Verrouillage optionnel de l'application à l'ouverture et après inactivité, déverrouillé par passkey ou biométrie du système.
+- Limite assumée : ce verrouillage est une barrière d'interface, pas une protection cryptographique. Un processus exécuté dans la session de l'utilisateur peut lire le trousseau, donc la clé SQLCipher. La protection contre un logiciel malveillant local repose sur le système (verrouillage de session, comptes séparés, chiffrement du disque).
+- Écran « Comptes connectés » avec révocation en un clic, qui supprime le compte et tous ses secrets du trousseau.
+- Journal local des synchronisations, sans contenu de message, pour repérer une activité inattendue.
+
+### 7. Mails sensibles affichés ou indexés
+
+**Scénario** : un message de réinitialisation de mot de passe, un code de connexion ou une alerte de changement d'adresse de récupération apparaît dans la liste, dans un aperçu ou dans les résultats de recherche FTS5. Une personne qui regarde l'écran, une capture d'écran ou une copie de la base déchiffrée expose ces contenus, qui ouvrent l'accès à d'autres comptes.
+
+**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.7) :
+- Détection 100 % locale des messages sensibles : `kaap-domain` porte le type du marqueur, les règles vivent dans `kaap-core`. Aucun contenu ne quitte la machine pour cette analyse.
+- Mise en évidence de ces messages dans la liste et dans la vue de lecture, pour que l'utilisateur repère une demande qu'il n'a pas faite.
+- L'index FTS5 contient le texte de ces messages : il reste chiffré au repos par SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)), et ni les journaux applicatifs ni le journal des synchronisations ne reprennent de sujet, d'expéditeur ou de corps.
+- Limite assumée : une fois l'application déverrouillée, ces messages sont lisibles comme les autres. Le marqueur signale, il ne masque pas.
+
+### 8. Récupération hors ligne : vol ou perte du code
+
+**Scénario** : le code de récupération est photographié, copié dans un gestionnaire de notes synchronisé ou retrouvé sur papier par un tiers, qui obtient aussi le fichier `recovery.key` et la base (poste volé, sauvegarde non chiffrée). À l'inverse, l'utilisateur perd son code puis son trousseau OS (réinstallation, profil supprimé).
+
+**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.2) :
+- Le code est généré à l'initialisation du profil, affiché une seule fois et jamais stocké en clair.
+- Le fichier `recovery.key` ne contient que la clé maître chiffrée par `XChaCha20-Poly1305`, avec une clé dérivée du code par `Argon2id` : sans le code, il ne révèle rien, et la dérivation coûteuse freine une attaque par force brute.
+- Le code seul ne suffit pas : il faut aussi `recovery.key` et la base. L'utilisateur est invité à conserver le code hors de l'appareil.
+- Si le fichier de base existe mais que la clé est absente du trousseau, KAAP refuse de régénérer une clé (`StoreError::MasterKeyMissing`) et n'écrase rien.
+- Aucune copie de la clé ni du code sur un serveur, aucune récupération en ligne.
+- Limite assumée : la perte simultanée du trousseau et du code rend les données locales irrécupérables. Les messages restent disponibles chez le fournisseur et peuvent être resynchronisés dans un nouveau profil.

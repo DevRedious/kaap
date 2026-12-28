@@ -30,8 +30,15 @@ ignore = [
     #   (aucune fuite ni execution de code) ; aucune version 4.x corrigee et aucune mise a jour
     #   compatible sous blitz-shell 0.2.3. La branche 5.x utilisee par le trousseau
     #   (keyring -> secret-service) est corrigee en 5.19.1 dans Cargo.lock.
+    #   L'exception est limitee aux dependants directs de zbus 4.4.0 : toute autre crate qui
+    #   tirerait une version touchee fait de nouveau echouer le controle.
     # revoir au plus tard le 2027-03-01
-    "RUSTSEC-2026-0724",
+    { id = "RUSTSEC-2026-0724", allow = [
+        "accesskit_unix@0.13.1",
+        "atspi-common@0.6.0",
+        "atspi-connection@0.6.0",
+        "atspi-proxies@0.6.0",
+    ] },
 ]
 
 [licenses]

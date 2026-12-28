@@ -91,11 +91,14 @@ Ce document recense les actifs critiques manipulés par KAAP, les principaux sc�
 
 **Scénario** : le code de récupération est photographié, copié dans un gestionnaire de notes synchronisé ou retrouvé sur papier par un tiers, qui obtient aussi le fichier `recovery.key` et la base (poste volé, sauvegarde non chiffrée). À l'inverse, l'utilisateur perd son code puis son trousseau OS (réinstallation, profil supprimé).
 
-**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.2) :
-- Le code est généré à l'initialisation du profil par le générateur aléatoire cryptographique du système, avec au moins 128 bits d'entropie, affiché une seule fois et jamais stocké en clair.
+**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.2, et [ADR-0013](../adr/0013-offline-recovery-key-file.md)) :
+- Le code est généré par le générateur aléatoire cryptographique du système (160 bits, 32 caractères en Base32 Crockford), affiché une seule fois et jamais stocké en clair. Il n'est jamais affiché hors d'un terminal ni accepté en argument de commande.
 - `Argon2id` renchérit chaque essai mais ne sauve pas un code faible : c'est l'entropie du code qui rend la recherche hors ligne impraticable.
 - Le fichier `recovery.key` ne contient que la clé maître chiffrée par `XChaCha20-Poly1305`, avec une clé dérivée du code par `Argon2id` : sans le code, il ne révèle rien, et la dérivation coûteuse freine une attaque par force brute.
 - Le code seul ne suffit pas : il faut aussi `recovery.key` et la base. L'utilisateur est invité à conserver le code hors de l'appareil.
 - Si le fichier de base existe mais que la clé est absente du trousseau, KAAP refuse de régénérer une clé (`StoreError::MasterKeyMissing`) et n'écrase rien.
 - Aucune copie de la clé ni du code sur un serveur, aucune récupération en ligne.
+- Tout l'en-tête de `recovery.key` (version, paramètres de dérivation, sel, nonce) est authentifié. Un fichier altéré et un mauvais code donnent la même erreur, et les paramètres hors bornes sont refusés avant toute dérivation.
+- La clé restaurée n'est écrite dans le trousseau qu'après avoir ouvert la base en lecture seule. Une clé déjà présente n'est jamais écrasée, et un échec ne modifie ni le trousseau ni les fichiers.
+- Limite assumée : remplacer le fichier (`kaap-cli recovery create --replace`) n'invalide pas une ancienne copie de `recovery.key` (sauvegarde, copie sur un autre support). Avec l'ancien code, cette copie ouvre toujours la base tant que la clé maître n'a pas changé. Si un ancien code a pu fuiter, il faut détruire toutes les anciennes copies du fichier. La rotation de la clé maître n'est pas encore proposée.
 - Limite assumée : la perte simultanée du trousseau et du code rend les données locales irrécupérables. Les messages restent disponibles chez le fournisseur et peuvent être resynchronisés dans un nouveau profil.

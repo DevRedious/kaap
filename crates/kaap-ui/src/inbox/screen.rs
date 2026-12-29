@@ -1,0 +1,639 @@
+//! Components of the inbox screen.
+
+use dioxus::prelude::*;
+
+use super::{
+    AppView, EmptyReason, FocusTarget, FolderView, InboxAction, InboxLabels, InboxView, ListFilter,
+    ListState, ListView, MessageHeaderView, MessageView, Notice, ReadingView, RemoteContent,
+    SyncView,
+};
+use crate::components::{
+    Avatar, AvatarTone, Badge, BadgeTone, Banner, BannerTone, Button, ButtonVariant, Callout,
+    FilterChip, FolderItem, IconButton, Kbd, LinkButton, LinkTone, MessageRow, SearchField,
+};
+use crate::icons::{Icon, IconName};
+use crate::theme::Token;
+
+/// Whole application window: starting notice, blocking notice, or the inbox.
+#[component]
+pub fn AppScreen(
+    /// What to show.
+    view: AppView,
+    /// Texts of the screen.
+    #[props(default)]
+    labels: InboxLabels,
+    /// Called with every action of the reader.
+    #[props(default)]
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    match view {
+        AppView::Starting => rsx! {
+            div { class: "k-notice", role: "status",
+                div { class: "k-notice__title", "KAAP" }
+                div { class: "k-notice__text", "{labels.list_loading}" }
+            }
+        },
+        AppView::Unavailable(notice) => rsx! {
+            NoticeScreen { notice }
+        },
+        AppView::Inbox(view) => rsx! {
+            InboxScreen { view: *view, labels, onaction }
+        },
+    }
+}
+
+#[component]
+fn NoticeScreen(notice: Notice) -> Element {
+    rsx! {
+        div { class: "k-notice", role: "alert",
+            Icon { name: IconName::WarningCircleFill, color: Token::StatusWarning, size: 28 }
+            h1 { class: "k-notice__title", "{notice.title}" }
+            p { class: "k-notice__text", "{notice.text}" }
+            if let Some(detail) = notice.detail {
+                pre { class: "k-notice__detail", "{detail}" }
+            }
+        }
+    }
+}
+
+/// Inbox: sidebar, message list and reading pane.
+#[component]
+pub fn InboxScreen(
+    /// Everything to draw.
+    view: InboxView,
+    /// Texts of the screen.
+    #[props(default)]
+    labels: InboxLabels,
+    /// Called with every action of the reader.
+    #[props(default)]
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    let class = if view.sidebar_collapsed {
+        "k-app k-app--collapsed"
+    } else {
+        "k-app"
+    };
+    let prompt_open = view.link_prompt.is_some();
+    let search_focus = match view.focus.target {
+        FocusTarget::Search => Some(view.focus.token),
+        FocusTarget::Row(_) => None,
+    };
+    let row_focus = match &view.focus.target {
+        FocusTarget::Row(key) => Some((key.clone(), view.focus.token)),
+        FocusTarget::Search => None,
+    };
+    rsx! {
+        div {
+            class: "{class}",
+            onkeydown: move |event| {
+                // Blitz hands the event to every ancestor in turn and Dioxus
+                // bubbles each time: without this, the handler runs once per
+                // ancestor. Default actions (typing, Tab) are not affected.
+                event.stop_propagation();
+                if let Some(action) = shortcut(&event, prompt_open) {
+                    event.prevent_default();
+                    onaction.call(action);
+                }
+            },
+            Sidebar {
+                account_initials: view.account.initials.clone(),
+                account_name: view.account.name.clone(),
+                account_address: view.account.address.clone(),
+                folders: view.folders.clone(),
+                collapsed: view.sidebar_collapsed,
+                sync: view.sync.clone(),
+                labels,
+                onaction,
+            }
+            MessageList {
+                list: view.list.clone(),
+                sync: view.sync.clone(),
+                search_focus,
+                row_focus,
+                labels,
+                onaction,
+            }
+            ReadingPane { reading: view.reading.clone(), labels, onaction }
+            if let Some(url) = view.link_prompt.clone() {
+                LinkPrompt { url, labels, onaction }
+            }
+        }
+    }
+}
+
+/// Maps a key pressed anywhere on the screen to an action.
+fn shortcut(event: &KeyboardEvent, prompt_open: bool) -> Option<InboxAction> {
+    let modifiers = event.modifiers();
+    if modifiers.ctrl() || modifiers.alt() || modifiers.meta() {
+        return None;
+    }
+    if prompt_open {
+        return (event.key() == Key::Escape).then_some(InboxAction::CancelLink);
+    }
+    match event.key() {
+        Key::ArrowDown => Some(InboxAction::SelectNext),
+        Key::ArrowUp => Some(InboxAction::SelectPrevious),
+        Key::Character(text) => match text.as_str() {
+            "j" | "J" => Some(InboxAction::SelectNext),
+            "k" | "K" => Some(InboxAction::SelectPrevious),
+            "/" => Some(InboxAction::FocusSearch),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[component]
+fn Sidebar(
+    account_initials: String,
+    account_name: String,
+    account_address: String,
+    folders: Vec<FolderView>,
+    collapsed: bool,
+    sync: SyncView,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    let toggle_label = if collapsed {
+        labels.expand_sidebar
+    } else {
+        labels.collapse_sidebar
+    };
+    let (sync_icon, sync_color, sync_text, sync_class) = match &sync {
+        SyncView::Idle => (
+            IconName::ClockCounterClockwise,
+            Token::TextMuted,
+            labels.sync_idle.to_string(),
+            "k-sync",
+        ),
+        SyncView::Running => (
+            IconName::ArrowsClockwise,
+            Token::TextSecondary,
+            labels.sync_running.to_string(),
+            "k-sync",
+        ),
+        SyncView::Synced { at } => (
+            IconName::CheckCircleFill,
+            Token::AccentDefault,
+            format!("{} {at}", labels.sync_done),
+            "k-sync",
+        ),
+        SyncView::Failed { .. } => (
+            IconName::WarningCircleFill,
+            Token::StatusDanger,
+            labels.sync_failed.to_string(),
+            "k-sync k-sync--failed",
+        ),
+    };
+    rsx! {
+        nav { class: "k-sidebar", aria_label: "{labels.sidebar}",
+            div { class: "k-sidebar__head",
+                if !collapsed {
+                    span { class: "k-sidebar__brand", "KAAP" }
+                }
+                IconButton {
+                    icon: IconName::SidebarSimple,
+                    label: toggle_label.to_string(),
+                    onpress: move |()| onaction.call(InboxAction::ToggleSidebar),
+                }
+            }
+            if !collapsed {
+                div { class: "k-sidebar__heading", "{labels.account_heading}" }
+            }
+            div { class: "k-sidebar__account",
+                Avatar {
+                    initials: account_initials,
+                    name: account_name.clone(),
+                    tone: AvatarTone::Neutral,
+                    small: true,
+                }
+                if !collapsed {
+                    div { class: "k-sidebar__identity",
+                        span { class: "k-sidebar__name", "{account_name}" }
+                        span { class: "k-sidebar__address", "{account_address}" }
+                    }
+                }
+            }
+            if !collapsed {
+                div { class: "k-sidebar__heading", "{labels.folders_heading}" }
+            }
+            div { class: "k-sidebar__folders",
+                for folder in folders {
+                    FolderItem {
+                        key: "{folder.key}",
+                        icon: folder.icon,
+                        label: folder.label.clone(),
+                        count: Some(folder.unread),
+                        selected: folder.selected,
+                        collapsed,
+                        onpress: {
+                            let key = folder.key.clone();
+                            move |()| onaction.call(InboxAction::SelectFolder(key.clone()))
+                        },
+                    }
+                }
+            }
+            div { class: "{sync_class}", role: "status",
+                Icon { name: sync_icon, color: sync_color, size: 18 }
+                if collapsed {
+                    span { class: "k-sr-only", "{sync_text}" }
+                } else {
+                    span { class: "k-sync__text", "{sync_text}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MessageList(
+    list: ListView,
+    sync: SyncView,
+    search_focus: Option<u32>,
+    row_focus: Option<(String, u32)>,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    let syncing = sync == SyncView::Running;
+    let search_token = search_focus.unwrap_or(0);
+    rsx! {
+        section { class: "k-list", aria_label: "{list.title}",
+            header { class: "k-list__head",
+                h1 { class: "k-list__title", "{list.title}" }
+                if list.unread > 0 {
+                    span { class: "k-list__unread", "{list.unread} {labels.unread_suffix}" }
+                }
+                span { class: "k-list__spacer" }
+                IconButton {
+                    icon: IconName::ArrowsClockwise,
+                    label: labels.sync_now.to_string(),
+                    disabled: syncing,
+                    onpress: move |()| onaction.call(InboxAction::SyncNow),
+                }
+            }
+            div { class: "k-list__search",
+                for token in [search_token] {
+                    SearchField {
+                        key: "search-{token}",
+                        label: labels.search.to_string(),
+                        value: list.query.clone(),
+                        placeholder: labels.search.to_string(),
+                        shortcut: Some("/".to_string()),
+                        autofocus: search_focus.is_some(),
+                        oninput: move |text| onaction.call(InboxAction::SetQuery(text)),
+                        onkeydown: move |event: KeyboardEvent| {
+                            match event.key() {
+                                Key::Escape => {
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    onaction.call(InboxAction::SetQuery(String::new()));
+                                }
+                                Key::ArrowDown | Key::Enter => {
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    onaction.call(InboxAction::FocusList);
+                                }
+                                _ => event.stop_propagation(),
+                            }
+                        },
+                    }
+                }
+            }
+            div { class: "k-list__filters", role: "group", aria_label: "{labels.filters}",
+                FilterChip {
+                    label: labels.filter_all.to_string(),
+                    selected: list.filter == ListFilter::All,
+                    onpress: move |()| onaction.call(InboxAction::SetFilter(ListFilter::All)),
+                }
+                FilterChip {
+                    label: labels.filter_unread.to_string(),
+                    selected: list.filter == ListFilter::Unread,
+                    onpress: move |()| onaction.call(InboxAction::SetFilter(ListFilter::Unread)),
+                }
+                FilterChip {
+                    label: labels.filter_attachments.to_string(),
+                    selected: list.filter == ListFilter::Attachments,
+                    onpress: move |()| onaction.call(InboxAction::SetFilter(ListFilter::Attachments)),
+                }
+            }
+            if let SyncView::Failed { title, detail, show_detail } = sync {
+                div { class: "k-list__banner",
+                    Banner {
+                        title,
+                        text: labels.sync_failed_text.to_string(),
+                        tone: BannerTone::Danger,
+                        icon: Some(IconName::WifiSlash),
+                        LinkButton {
+                            label: labels.retry_now.to_string(),
+                            tone: LinkTone::Danger,
+                            onpress: move |()| onaction.call(InboxAction::SyncNow),
+                        }
+                        LinkButton {
+                            label: if show_detail {
+                                labels.hide_detail.to_string()
+                            } else {
+                                labels.show_detail.to_string()
+                            },
+                            tone: LinkTone::Quiet,
+                            onpress: move |()| onaction.call(InboxAction::ToggleSyncDetail),
+                        }
+                    }
+                    if show_detail {
+                        pre { class: "k-list__detail", "{detail}" }
+                    }
+                }
+            }
+            div { class: "k-list__scroll",
+                match list.state {
+                    ListState::Loading => rsx! {
+                        div { class: "k-empty", role: "status",
+                            div { class: "k-empty__text", "{labels.list_loading}" }
+                        }
+                    },
+                    ListState::Empty(reason) => {
+                        let (title, text) = match reason {
+                            EmptyReason::NoMessages => (labels.empty_title, labels.empty_text),
+                            EmptyReason::NoMatch => (labels.no_match_title, labels.no_match_text),
+                            EmptyReason::NoSearchHit => (labels.no_hit_title, labels.no_hit_text),
+                        };
+                        rsx! {
+                            div { class: "k-empty", role: "status",
+                                Icon { name: IconName::Tray, color: Token::TextMuted, size: 28 }
+                                div { class: "k-empty__title", "{title}" }
+                                div { class: "k-empty__text", "{text}" }
+                            }
+                        }
+                    }
+                    ListState::Error(message) => rsx! {
+                        div { class: "k-empty", role: "alert",
+                            Icon {
+                                name: IconName::WarningCircleFill,
+                                color: Token::StatusDanger,
+                                size: 28,
+                            }
+                            div { class: "k-empty__title", "{labels.list_error_title}" }
+                            div { class: "k-empty__text", "{message}" }
+                        }
+                    },
+                    ListState::Ready(rows) => rsx! {
+                        div { class: "k-list__rows", role: "list", aria_label: "{labels.messages}",
+                            for row in rows {
+                                {
+                                    let focus_token = row_focus
+                                        .as_ref()
+                                        .filter(|(key, _)| *key == row.key)
+                                        .map(|(_, token)| *token);
+                                    let node_key = match focus_token {
+                                        Some(token) => format!("{}-{token}", row.key),
+                                        None => row.key.clone(),
+                                    };
+                                    let subject = if row.subject.trim().is_empty() {
+                                        labels.no_subject.to_string()
+                                    } else {
+                                        row.subject.clone()
+                                    };
+                                    let key = row.key.clone();
+                                    rsx! {
+                                        MessageRow {
+                                            key: "{node_key}",
+                                            sender: row.sender.clone(),
+                                            subject,
+                                            preview: row.preview.clone(),
+                                            time: row.time.clone(),
+                                            unread: row.unread,
+                                            flagged: row.flagged,
+                                            has_attachment: row.has_attachment,
+                                            selected: row.selected,
+                                            unread_label: labels.unread.to_string(),
+                                            attachment_label: labels.attachment.to_string(),
+                                            flagged_label: labels.flagged.to_string(),
+                                            max_chars: 48,
+                                            autofocus: focus_token.is_some(),
+                                            onpress: move |()| {
+                                                onaction.call(InboxAction::OpenMessage(key.clone()));
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            if list.page.total > 0 {
+                footer { class: "k-list__foot",
+                    IconButton {
+                        icon: IconName::CaretLeft,
+                        label: labels.previous_page.to_string(),
+                        disabled: !list.page.has_previous(),
+                        onpress: move |()| onaction.call(InboxAction::PreviousPage),
+                    }
+                    span { class: "k-list__range",
+                        "{list.page.first}\u{2013}{list.page.last} {labels.page_of} {list.page.total}"
+                    }
+                    IconButton {
+                        icon: IconName::CaretRight,
+                        label: labels.next_page.to_string(),
+                        disabled: !list.page.has_next(),
+                        onpress: move |()| onaction.call(InboxAction::NextPage),
+                    }
+                    span { class: "k-list__spacer" }
+                    span { class: "k-list__hint",
+                        Kbd { label: "J".to_string() }
+                        Kbd { label: "K".to_string() }
+                        span { "{labels.browse_hint}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ReadingPane(
+    reading: ReadingView,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    let toggle = match &reading {
+        ReadingView::Ready(message) if message.body.has_html() => Some(message.body.shows_text()),
+        _ => None,
+    };
+    rsx! {
+        section { class: "k-reading", aria_label: "{labels.body}",
+            header { class: "k-reading__bar",
+                if let Some(shows_text) = toggle {
+                    Button {
+                        label: if shows_text {
+                            labels.formatted.to_string()
+                        } else {
+                            labels.plain_text.to_string()
+                        },
+                        variant: ButtonVariant::Secondary,
+                        icon: Some(IconName::FileText),
+                        onpress: move |()| onaction.call(InboxAction::TogglePlainText),
+                    }
+                }
+                span { class: "k-list__spacer" }
+                Badge {
+                    label: labels.stored_encrypted.to_string(),
+                    tone: BadgeTone::Accent,
+                    icon: Some(IconName::LockSimpleFill),
+                    large: true,
+                }
+            }
+            div { class: "k-reading__scroll",
+                match reading {
+                    ReadingView::Nothing => rsx! {
+                        div { class: "k-empty", role: "status",
+                            Icon { name: IconName::Tray, color: Token::TextMuted, size: 28 }
+                            div { class: "k-empty__title", "{labels.nothing_title}" }
+                            div { class: "k-empty__text", "{labels.nothing_text}" }
+                        }
+                    },
+                    ReadingView::Loading(header) => rsx! {
+                        MessageHeader { header, labels }
+                        div { class: "k-reading__status", role: "status", "{labels.message_loading}" }
+                    },
+                    ReadingView::Error { header, message } => rsx! {
+                        MessageHeader { header, labels }
+                        Banner {
+                            title: labels.message_error_title.to_string(),
+                            text: message,
+                            tone: BannerTone::Warning,
+                            icon: Some(IconName::WarningFill),
+                            LinkButton {
+                                label: labels.retry.to_string(),
+                                tone: LinkTone::Accent,
+                                onpress: move |()| onaction.call(InboxAction::RetryMessage),
+                            }
+                        }
+                    },
+                    ReadingView::Ready(message) => rsx! {
+                        OpenMessage { message: *message, labels, onaction }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MessageHeader(header: MessageHeaderView, labels: InboxLabels) -> Element {
+    let subject = if header.subject.trim().is_empty() {
+        labels.no_subject.to_string()
+    } else {
+        header.subject.clone()
+    };
+    rsx! {
+        h2 { class: "k-reading__subject", "{subject}" }
+        div { class: "k-reading__meta",
+            Avatar {
+                initials: header.initials.clone(),
+                name: header.sender_name.clone(),
+                tone: AvatarTone::Accent,
+            }
+            div { class: "k-reading__who",
+                div { class: "k-reading__sender",
+                    span { class: "k-reading__name", "{header.sender_name}" }
+                    if header.sender_address != header.sender_name {
+                        span { class: "k-reading__address", "{header.sender_address}" }
+                    }
+                }
+                if !header.recipients.is_empty() {
+                    div { class: "k-reading__to", "{labels.to} {header.recipients}" }
+                }
+            }
+            div { class: "k-reading__dates",
+                span { "{header.date_primary}" }
+                span { "{header.date_secondary}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn OpenMessage(
+    message: MessageView,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    rsx! {
+        MessageHeader { header: message.header.clone(), labels }
+        match message.remote {
+            RemoteContent::None => rsx! {},
+            RemoteContent::Blocked => rsx! {
+                Callout { text: labels.remote_blocked.to_string(), icon: IconName::Image,
+                    LinkButton {
+                        label: labels.show_images.to_string(),
+                        tone: LinkTone::Accent,
+                        onpress: move |()| onaction.call(InboxAction::ShowRemoteContent),
+                    }
+                }
+            },
+            RemoteContent::Shown => rsx! {
+                Callout { text: labels.remote_shown.to_string(), icon: IconName::Image }
+            },
+        }
+        if message.body.shows_text() {
+            pre { class: "k-mail k-mail--text", aria_label: "{labels.body}", "{message.body.text()}" }
+        } else {
+            // The fragment comes from `kaap-render`: no style sheet, no class,
+            // no identifier, and no remote address unless the reader allowed it.
+            div { class: "k-mail k-mail--paper", "data-theme": "light",
+                div {
+                    class: "k-mail__html",
+                    aria_label: "{labels.body}",
+                    dangerous_inner_html: "{message.body.html()}",
+                }
+            }
+        }
+        if !message.attachments.is_empty() {
+            div { class: "k-attachments", role: "list", aria_label: "{labels.attachments}",
+                for attachment in message.attachments {
+                    div { class: "k-attachment", role: "listitem",
+                        Icon { name: IconName::Paperclip, color: Token::TextSecondary, size: 18 }
+                        span { class: "k-attachment__text",
+                            span { class: "k-attachment__name", "{attachment.name}" }
+                            span { class: "k-attachment__size", "{attachment.size}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LinkPrompt(url: String, labels: InboxLabels, onaction: EventHandler<InboxAction>) -> Element {
+    rsx! {
+        div { class: "k-overlay",
+            div { class: "k-overlay__backdrop" }
+            div {
+                class: "k-dialog",
+                role: "alertdialog",
+                aria_label: "{labels.link_title}",
+                h2 { class: "k-dialog__title", "{labels.link_title}" }
+                p { class: "k-dialog__text", "{labels.link_text}" }
+                div { class: "k-dialog__url", "{url}" }
+                div { class: "k-dialog__actions",
+                    for token in [url.clone()] {
+                        button {
+                            key: "{token}",
+                            class: "k-btn k-btn--secondary k-focusable",
+                            r#type: "button",
+                            autofocus: "true",
+                            onclick: move |_| onaction.call(InboxAction::CancelLink),
+                            "{labels.link_cancel}"
+                        }
+                    }
+                    Button {
+                        label: labels.link_open.to_string(),
+                        variant: ButtonVariant::Primary,
+                        onpress: move |()| onaction.call(InboxAction::ConfirmLink),
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,625 @@
+//! Builds the inbox screen without a window and checks what a reader can do
+//! with it: keyboard from the first frame, mail content kept in its box, and
+//! above all the network: a mail asks for nothing until its images are shown.
+//!
+//! The messages are test data with `example.org` addresses. Every request the
+//! document makes lands in a recorder; nothing here opens a socket.
+
+#[path = "../examples/inbox_view/mod.rs"]
+mod inbox_view;
+
+use std::sync::{Arc, Mutex};
+
+use blitz_dom::net::Resource;
+use blitz_dom::{Document, LocalName};
+use blitz_traits::events::{
+    BlitzKeyEvent, BlitzMouseButtonEvent, KeyState, MouseEventButton, MouseEventButtons, UiEvent,
+};
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::net::{BoxedHandler, NetProvider, Request};
+use blitz_traits::shell::{ColorScheme, Viewport};
+use dioxus::prelude::*;
+use dioxus_native_dom::{DioxusDocument, DocumentConfig};
+use kaap_render::LocalOnlyNetProvider;
+use kaap_ui::ThemeRoot;
+use kaap_ui::inbox::{
+    AppScreen, AppView, FocusRequest, FocusTarget, InboxAction, InboxView, Notice, ReadingView,
+};
+use kaap_ui::theme::ThemeChoice;
+use keyboard_types::{Code, Key, Location, Modifiers};
+
+use crate::inbox_view::{MAIL_LINK, REMOTE_IMAGE};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Records every address the document asks for. `data:` addresses are decoded
+/// locally; anything else is recorded and left unanswered.
+#[derive(Default)]
+struct RecordingNet {
+    local: LocalOnlyNetProvider,
+    requests: Mutex<Vec<String>>,
+}
+
+impl RecordingNet {
+    fn remote(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| {
+                requests
+                    .iter()
+                    .filter(|url| !url.starts_with("data:"))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn total(&self) -> usize {
+        self.requests.lock().map_or(0, |requests| requests.len())
+    }
+}
+
+impl NetProvider<Resource> for RecordingNet {
+    fn fetch(&self, doc_id: usize, request: Request, handler: BoxedHandler<Resource>) {
+        if let Ok(mut requests) = self.requests.lock() {
+            requests.push(request.url.to_string());
+        }
+        if request.url.scheme() == "data" {
+            self.local.fetch(doc_id, request, handler);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RecordingNavigation {
+    urls: Mutex<Vec<String>>,
+}
+
+impl NavigationProvider for RecordingNavigation {
+    fn navigate_to(&self, options: NavigationOptions) {
+        if let Ok(mut urls) = self.urls.lock() {
+            urls.push(options.url.to_string());
+        }
+    }
+}
+
+/// Shared list of the actions the screen emitted.
+#[derive(Clone, Default)]
+struct ActionLog(Arc<Mutex<Vec<InboxAction>>>);
+
+impl PartialEq for ActionLog {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl ActionLog {
+    fn push(&self, action: InboxAction) {
+        if let Ok(mut actions) = self.0.lock() {
+            actions.push(action);
+        }
+    }
+
+    fn take(&self) -> Vec<InboxAction> {
+        self.0
+            .lock()
+            .map(|mut actions| std::mem::take(&mut *actions))
+            .unwrap_or_default()
+    }
+}
+
+/// Stands for the composition root: records each action and applies the few
+/// that change what the screen must show next.
+#[component]
+fn Harness(initial: InboxView, log: ActionLog) -> Element {
+    let mut view = use_signal(|| initial);
+    rsx! {
+        ThemeRoot { theme: ThemeChoice::Dark,
+            AppScreen {
+                view: AppView::Inbox(Box::new(view())),
+                onaction: move |action: InboxAction| {
+                    log.push(action.clone());
+                    let mut state = view.write();
+                    let token = state.focus.token + 1;
+                    match action {
+                        InboxAction::ShowRemoteContent => {
+                            state.reading = inbox_view::html_reading(true, false);
+                        }
+                        InboxAction::TogglePlainText => {
+                            state.reading = inbox_view::html_reading(false, true);
+                        }
+                        InboxAction::ToggleSidebar => {
+                            state.sidebar_collapsed = !state.sidebar_collapsed;
+                        }
+                        InboxAction::SetQuery(query) => state.list.query = query,
+                        InboxAction::FocusSearch => {
+                            state.focus = FocusRequest { target: FocusTarget::Search, token };
+                        }
+                        InboxAction::FocusList => {
+                            state.focus = FocusRequest {
+                                target: FocusTarget::Row("message-1".to_string()),
+                                token,
+                            };
+                        }
+                        InboxAction::CancelLink | InboxAction::ConfirmLink => {
+                            state.link_prompt = None;
+                            state.focus = FocusRequest {
+                                target: FocusTarget::Row("message-0".to_string()),
+                                token,
+                            };
+                        }
+                        _ => {}
+                    }
+                },
+            }
+        }
+    }
+}
+
+struct Screen {
+    doc: DioxusDocument,
+    net: Arc<RecordingNet>,
+    navigation: Arc<RecordingNavigation>,
+    log: ActionLog,
+}
+
+impl Screen {
+    fn new(initial: InboxView) -> Self {
+        let net = Arc::new(RecordingNet::default());
+        let navigation = Arc::new(RecordingNavigation::default());
+        let log = ActionLog::default();
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(1440, 900, 1.0, ColorScheme::Dark)),
+            net_provider: Some(net.clone()),
+            navigation_provider: Some(navigation.clone()),
+            html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        };
+        let vdom = VirtualDom::new_with_props(
+            Harness,
+            HarnessProps {
+                initial,
+                log: log.clone(),
+            },
+        );
+        let mut doc = DioxusDocument::new(vdom, config);
+        doc.initial_build();
+        doc.inner.resolve(0.0);
+        Self {
+            doc,
+            net,
+            navigation,
+            log,
+        }
+    }
+
+    fn settle(&mut self) {
+        while self.doc.poll(None) {}
+        self.doc.inner.resolve(10.0);
+    }
+
+    fn select(&self, selector: &str) -> Result<Vec<usize>, String> {
+        self.doc
+            .inner
+            .query_selector_all(selector)
+            .map(|ids| ids.to_vec())
+            .map_err(|_| format!("invalid selector {selector}"))
+    }
+
+    fn one(&self, selector: &str) -> Result<usize, String> {
+        self.select(selector)?
+            .first()
+            .copied()
+            .ok_or_else(|| format!("nothing matches {selector}"))
+    }
+
+    fn text(&self, node_id: usize) -> String {
+        self.doc
+            .inner
+            .get_node(node_id)
+            .map(blitz_dom::Node::text_content)
+            .unwrap_or_default()
+    }
+
+    fn attr(&self, node_id: usize, name: &str) -> Option<String> {
+        self.doc
+            .inner
+            .get_node(node_id)?
+            .element_data()?
+            .attr(LocalName::from(name))
+            .map(str::to_string)
+    }
+
+    fn button_named(&self, name: &str) -> Result<usize, String> {
+        self.select("button")?
+            .into_iter()
+            .find(|id| self.text(*id).trim() == name)
+            .ok_or_else(|| format!("no button named {name}"))
+    }
+
+    fn focused(&self) -> Option<usize> {
+        self.doc.inner.get_focussed_node_id()
+    }
+
+    fn focused_class(&self) -> String {
+        self.focused()
+            .and_then(|id| self.attr(id, "class"))
+            .unwrap_or_default()
+    }
+
+    fn key(&mut self, key: Key, code: Code, text: Option<&str>) {
+        self.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+            key,
+            code,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: text.map(Into::into),
+        }));
+        self.settle();
+    }
+
+    fn letter(&mut self, letter: &str, code: Code) {
+        self.key(Key::Character(letter.to_string()), code, Some(letter));
+    }
+
+    fn press(&mut self, node_id: usize) {
+        assert!(
+            self.doc.inner.set_focus_to(node_id),
+            "node is not focusable"
+        );
+        self.key(Key::Enter, Code::Enter, None);
+    }
+
+    fn is_inside(&self, node_id: usize, ancestor: usize) -> bool {
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            if id == ancestor {
+                return true;
+            }
+            current = self.doc.inner.get_node(id).and_then(|node| node.parent);
+        }
+        false
+    }
+
+    /// Finds a point of the screen that lands on `node_id`, the way a pointer would.
+    fn point_on(&self, node_id: usize) -> Result<(f32, f32), String> {
+        for y in (0..900_u16).step_by(3) {
+            for x in (0..1440_u16).step_by(5) {
+                let (x, y) = (f32::from(x), f32::from(y));
+                if let Some(hit) = self.doc.inner.hit(x, y)
+                    && self.is_inside(hit.node_id, node_id)
+                {
+                    return Ok((x, y));
+                }
+            }
+        }
+        Err("the node is not under any point of the screen".to_string())
+    }
+
+    fn click_at(&mut self, x: f32, y: f32) {
+        let event = |buttons| BlitzMouseButtonEvent {
+            x,
+            y,
+            button: MouseEventButton::Main,
+            buttons,
+            mods: Modifiers::empty(),
+        };
+        self.doc
+            .handle_ui_event(UiEvent::MouseMove(event(MouseEventButtons::None)));
+        self.doc
+            .handle_ui_event(UiEvent::MouseDown(event(MouseEventButtons::Primary)));
+        self.doc
+            .handle_ui_event(UiEvent::MouseUp(event(MouseEventButtons::None)));
+        self.settle();
+    }
+}
+
+#[test]
+fn a_mail_makes_no_request_until_its_images_are_shown() -> TestResult {
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+
+    // The mail is displayed, with its text and its blocked-content notice.
+    let body = screen.one(".k-mail__html")?;
+    assert!(screen.text(body).contains("new version"));
+    let show = screen.button_named("Afficher les images")?;
+
+    // The document did ask for things (fonts, as data: addresses), so the
+    // recorder works; none of them leaves the device.
+    assert!(screen.net.total() > 0);
+    assert_eq!(screen.net.remote(), Vec::<String>::new());
+    // The remote addresses are not even in the document.
+    for id in screen.select(".k-mail__html *")? {
+        for name in ["src", "style", "background"] {
+            let value = screen.attr(id, name).unwrap_or_default();
+            assert!(!value.contains("tracker.example.org"), "{name}={value}");
+        }
+    }
+
+    // Looking around changes nothing: other display, sidebar, scrolling keys.
+    let toggle = screen.button_named("Texte brut")?;
+    screen.press(toggle);
+    screen.letter("j", Code::KeyJ);
+    assert_eq!(screen.net.remote(), Vec::<String>::new());
+
+    // Start again from the formatted display and ask for the images.
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+    assert_eq!(screen.net.remote(), Vec::<String>::new());
+    screen.press(show);
+    assert!(screen.log.take().contains(&InboxAction::ShowRemoteContent));
+    let remote = screen.net.remote();
+    assert!(remote.contains(&REMOTE_IMAGE.to_string()), "{remote:?}");
+    assert!(
+        remote.contains(&"https://tracker.example.org/open.gif".to_string()),
+        "{remote:?}"
+    );
+    assert!(
+        remote
+            .iter()
+            .all(|url| url.starts_with("https://tracker.example.org/")),
+        "{remote:?}"
+    );
+    assert!(screen.button_named("Afficher les images").is_err());
+    Ok(())
+}
+
+#[test]
+fn mail_content_stays_in_its_box_and_cannot_restyle_the_screen() -> TestResult {
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+
+    // The test mail carries `<style>.k-callout{display:none}</style>`.
+    assert_eq!(screen.select(".k-mail__html style")?.len(), 0);
+    assert_eq!(screen.select(".k-mail__html link")?.len(), 0);
+    assert_eq!(screen.select(".k-mail__html script")?.len(), 0);
+    assert_eq!(screen.select(".k-mail__html [class]")?.len(), 0);
+    assert_eq!(screen.select(".k-mail__html [id]")?.len(), 0);
+    let callout = screen.one(".k-callout")?;
+    let layout = screen
+        .doc
+        .inner
+        .get_node(callout)
+        .ok_or("missing callout")?
+        .final_layout;
+    assert!(layout.size.height > 30.0, "the notice must stay visible");
+
+    // The plain-text display writes markup as text, never as elements.
+    let mut view = inbox_view::sample_inbox();
+    view.reading = inbox_view::text_reading();
+    let mut screen = Screen::new(view);
+    screen.settle();
+    assert_eq!(screen.select(".k-mail__html")?.len(), 0);
+    let text = screen.one(".k-mail--text")?;
+    assert!(screen.text(text).contains("<b>not markup</b>"));
+    assert_eq!(screen.select(".k-mail--text b")?.len(), 0);
+    assert!(screen.button_named("Afficher les images").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_clicked_link_is_reported_with_its_real_address() -> TestResult {
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+    let link = screen.one(".k-mail__html a")?;
+    // The mail shows one address and points to another.
+    assert_eq!(screen.text(link), "https://bank.example.org/login");
+    let (x, y) = screen.point_on(link)?;
+    screen.click_at(x, y);
+
+    let urls = screen
+        .navigation
+        .urls
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    assert_eq!(urls, vec![MAIL_LINK.to_string()]);
+    // Following a link is not a request of the document either.
+    assert_eq!(screen.net.remote(), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_link_dialog_shows_the_address_and_cancels_by_default() -> TestResult {
+    let mut view = inbox_view::sample_inbox();
+    view.link_prompt = Some(MAIL_LINK.to_string());
+    let mut screen = Screen::new(view);
+    screen.settle();
+
+    let dialog = screen.one(".k-dialog")?;
+    assert!(screen.text(dialog).contains(MAIL_LINK));
+    assert!(!screen.text(dialog).contains("bank.example.org"));
+    // Focus is on "Annuler": Enter must not open anything.
+    let focused = screen.focused().ok_or("nothing is focused")?;
+    assert_eq!(screen.text(focused).trim(), "Annuler");
+
+    // List shortcuts are off while the dialog is open; Escape dismisses it.
+    screen.letter("j", Code::KeyJ);
+    assert_eq!(screen.log.take(), Vec::<InboxAction>::new());
+    screen.key(Key::Escape, Code::Escape, None);
+    assert_eq!(screen.log.take(), vec![InboxAction::CancelLink]);
+    assert_eq!(screen.select(".k-dialog")?.len(), 0);
+    assert!(screen.focused_class().contains("k-message"));
+
+    let mut view = inbox_view::sample_inbox();
+    view.link_prompt = Some(MAIL_LINK.to_string());
+    let mut screen = Screen::new(view);
+    screen.settle();
+    let open = screen.button_named("Ouvrir dans le navigateur")?;
+    screen.press(open);
+    assert_eq!(screen.log.take(), vec![InboxAction::ConfirmLink]);
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_works_from_the_first_frame() -> TestResult {
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+
+    // The open row has focus without any click.
+    let focused = screen.focused().ok_or("nothing is focused at opening")?;
+    assert!(screen.focused_class().contains("k-message"));
+    assert!(screen.text(focused).contains("Camille Roux"));
+
+    screen.letter("j", Code::KeyJ);
+    screen.key(Key::ArrowDown, Code::ArrowDown, None);
+    screen.letter("k", Code::KeyK);
+    screen.key(Key::ArrowUp, Code::ArrowUp, None);
+    assert_eq!(
+        screen.log.take(),
+        vec![
+            InboxAction::SelectNext,
+            InboxAction::SelectNext,
+            InboxAction::SelectPrevious,
+            InboxAction::SelectPrevious,
+        ]
+    );
+    screen.key(Key::Enter, Code::Enter, None);
+    assert_eq!(
+        screen.log.take(),
+        vec![InboxAction::OpenMessage("message-0".to_string())]
+    );
+
+    // "/" moves focus to the search field, where letters are text again.
+    screen.letter("/", Code::Slash);
+    assert_eq!(screen.log.take(), vec![InboxAction::FocusSearch]);
+    assert!(screen.focused_class().contains("k-search__input"));
+    screen.letter("j", Code::KeyJ);
+    assert_eq!(
+        screen.log.take(),
+        vec![InboxAction::SetQuery("j".to_string())]
+    );
+    screen.key(Key::Escape, Code::Escape, None);
+    assert_eq!(
+        screen.log.take(),
+        vec![InboxAction::SetQuery(String::new())]
+    );
+
+    // Down goes back to the list, and Tab walks on from there.
+    screen.key(Key::ArrowDown, Code::ArrowDown, None);
+    assert_eq!(screen.log.take(), vec![InboxAction::FocusList]);
+    assert!(screen.focused_class().contains("k-message"));
+    let row = screen.focused();
+    screen.key(Key::Tab, Code::Tab, None);
+    assert_ne!(screen.focused(), row);
+    assert!(screen.focused().is_some());
+    Ok(())
+}
+
+#[test]
+fn every_control_has_a_name_and_states_explain_themselves() -> TestResult {
+    let mut screen = Screen::new(inbox_view::failed_sync_inbox());
+    screen.settle();
+    for id in screen.select("button")? {
+        let named = !screen.text(id).trim().is_empty()
+            || screen
+                .attr(id, "aria-label")
+                .is_some_and(|label| !label.is_empty());
+        assert!(named, "unnamed button: {:?}", screen.attr(id, "class"));
+    }
+    for id in screen.select("input")? {
+        assert!(
+            screen
+                .attr(id, "aria-label")
+                .is_some_and(|label| !label.is_empty())
+        );
+    }
+    // No action the code cannot perform is offered.
+    for absent in [
+        "Nouveau message",
+        "Répondre",
+        "Archiver",
+        "Supprimer",
+        "Transférer",
+    ] {
+        assert!(screen.button_named(absent).is_err(), "{absent}");
+    }
+
+    let banner = screen.one(".k-banner--danger")?;
+    assert!(
+        screen
+            .text(banner)
+            .contains("Connexion impossible à imap.example.org")
+    );
+    assert!(screen.text(banner).contains("hors ligne"));
+    let detail = screen.one(".k-list__detail")?;
+    assert!(screen.text(detail).contains("connection refused"));
+    let retry = screen.button_named("Réessayer maintenant")?;
+    screen.press(retry);
+    assert_eq!(screen.log.take(), vec![InboxAction::SyncNow]);
+    // The list is still there under the banner.
+    assert_eq!(screen.select(".k-message")?.len(), 50);
+
+    let mut screen = Screen::new(inbox_view::empty_inbox());
+    screen.settle();
+    assert_eq!(screen.select(".k-message")?.len(), 0);
+    assert_eq!(screen.select(".k-empty")?.len(), 2);
+    assert!(screen.focused_class().contains("k-search__input"));
+
+    let mut collapsed = inbox_view::sample_inbox();
+    collapsed.sidebar_collapsed = true;
+    let screen = Screen::new(collapsed);
+    let sidebar = screen.one(".k-sidebar")?;
+    let width = screen
+        .doc
+        .inner
+        .get_node(sidebar)
+        .ok_or("missing sidebar")?
+        .final_layout
+        .size
+        .width;
+    assert!((width - 68.0).abs() < 0.5, "collapsed sidebar is {width}px");
+    Ok(())
+}
+
+#[component]
+fn NoticeApp() -> Element {
+    rsx! {
+        ThemeRoot { theme: ThemeChoice::Dark,
+            AppScreen {
+                view: AppView::Unavailable(Notice {
+                    title: "Base locale verrouillée".to_string(),
+                    text: "La clé est absente du trousseau.".to_string(),
+                    detail: Some("kaap-cli recovery restore".to_string()),
+                }),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blocking_notice_replaces_the_inbox() -> TestResult {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(1440, 900, 1.0, ColorScheme::Dark)),
+        net_provider: Some(Arc::new(LocalOnlyNetProvider::default())),
+        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    };
+    let mut doc = DioxusDocument::new(VirtualDom::new(NoticeApp), config);
+    doc.initial_build();
+    doc.inner.resolve(0.0);
+    let notice = doc
+        .inner
+        .query_selector_all(".k-notice")
+        .map_err(|_| "selector")?;
+    assert_eq!(notice.len(), 1);
+    let text = doc
+        .inner
+        .get_node(notice[0])
+        .ok_or("missing notice")?
+        .text_content();
+    assert!(text.contains("Base locale verrouillée"));
+    assert!(text.contains("kaap-cli recovery restore"));
+    assert!(
+        doc.inner
+            .query_selector_all(".k-app")
+            .map_err(|_| "selector")?
+            .is_empty()
+    );
+    // `ReadingView::Nothing` is what an inbox shows before any message is opened.
+    assert_ne!(inbox_view::sample_inbox().reading, ReadingView::Nothing);
+    Ok(())
+}

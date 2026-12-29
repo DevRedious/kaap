@@ -634,19 +634,26 @@ fn write_nested_block(
 }
 
 fn filter_url_function(parser: &mut Parser<'_, '_>, allow_remote: bool, out: &mut String) {
+    let mut kept: Option<String> = None;
     let mut blocked = false;
     let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
         while let Ok(tok) = inner.next() {
-            if let Token::QuotedString(s) | Token::UnquotedUrl(s) = tok
-                && !is_allowed_css_url(s.as_ref(), allow_remote)
-            {
-                blocked = true;
+            if let Token::QuotedString(s) | Token::UnquotedUrl(s) = tok {
+                if is_allowed_css_url(s.as_ref(), allow_remote) {
+                    kept = Some(s.as_ref().to_string());
+                } else {
+                    blocked = true;
+                }
             }
         }
         Ok(())
     });
-    if !blocked {
-        out.push_str("url()");
+    // An allowed address is written back whole. A refused or empty one leaves
+    // nothing behind: an empty `url()` would resolve to the document itself.
+    if let (false, Some(url)) = (blocked, kept) {
+        out.push_str("url(\"");
+        out.push_str(&url.replace('\\', "\\\\").replace('"', "\\\""));
+        out.push_str("\")");
     }
 }
 
@@ -1029,6 +1036,8 @@ mod tests {
 
         let allowed = prepare_eml_embedded(REMOTE_MAIL.as_bytes(), true)?;
         assert_eq!(allowed.remote_resources, 2);
+        assert!(allowed.html.contains("https://tracker.example.org/bg.png"));
+        assert!(!allowed.html.contains("url()"));
         assert!(
             allowed
                 .html
@@ -1037,6 +1046,20 @@ mod tests {
         assert!(!allowed.html.contains("x.js"));
         assert!(!allowed.html.contains("a.css"));
         Ok(())
+    }
+
+    #[test]
+    fn allowed_css_addresses_are_kept_whole_and_refused_ones_leave_nothing() {
+        let css = "a{background:url('https://img.example.org/a.png')} \
+                   b{background:url(data:image/png;base64,AAAA)} c{background:url()}";
+        let blocked = sanitize_css_stylesheet(css, false);
+        assert!(!blocked.contains("img.example.org"));
+        assert!(blocked.contains("url(\"data:image/png;base64,AAAA\")"));
+        assert!(!blocked.contains("url()"));
+
+        let allowed = sanitize_css_stylesheet(css, true);
+        assert!(allowed.contains("url(\"https://img.example.org/a.png\")"));
+        assert!(!allowed.contains("url()"));
     }
 
     #[test]

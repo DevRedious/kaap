@@ -185,6 +185,12 @@ pub fn SearchField(
     /// Called with the new query on each edit.
     #[props(default)]
     oninput: EventHandler<String>,
+    /// Takes keyboard focus when the field is mounted.
+    #[props(default)]
+    autofocus: bool,
+    /// Called for every key pressed in the field, before the screen sees it.
+    #[props(default)]
+    onkeydown: EventHandler<KeyboardEvent>,
 ) -> Element {
     let input_class = classes(&[
         "k-search__input",
@@ -217,7 +223,9 @@ pub fn SearchField(
                     placeholder: "{placeholder}",
                     aria_label: "{label}",
                     aria_disabled: "false",
+                    autofocus: if autofocus { "true" },
                     oninput: move |event| oninput.call(event.value()),
+                    onkeydown: move |event| onkeydown.call(event),
                 }
             }
             if let Some(shortcut) = shortcut {

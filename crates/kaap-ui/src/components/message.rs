@@ -61,6 +61,9 @@ pub fn MessageRow(
     /// State forced for the gallery.
     #[props(default)]
     forced: ForcedState,
+    /// Takes keyboard focus when the row is mounted.
+    #[props(default)]
+    autofocus: bool,
     /// Called on click, Enter, or Space.
     #[props(default)]
     onpress: EventHandler<()>,
@@ -79,6 +82,7 @@ pub fn MessageRow(
             class: "{class}",
             r#type: "button",
             aria_current: "{selected}",
+            autofocus: if autofocus { "true" },
             onclick: move |_| onpress.call(()),
             onkeydown: move |event| {
                 if activates(&event) {

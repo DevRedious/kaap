@@ -15,6 +15,7 @@
 
 pub mod components;
 pub mod icons;
+pub mod inbox;
 pub mod style;
 pub mod theme;
 

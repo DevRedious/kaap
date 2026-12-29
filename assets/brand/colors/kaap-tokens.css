@@ -18,10 +18,11 @@
   --kaap-status-danger: #F8A7AA;
   --kaap-status-warning: #F2B84B;
   --kaap-bg-on-accent-tint: #35BB81;
-  --kaap-status-danger-subtle: #332C30;
-  --kaap-status-danger-border: #7D5A5E;
-  --kaap-status-warning-subtle: #322E24;
-  --kaap-status-warning-border: #7A6233;
+  --kaap-status-danger-subtle: #2A1719;
+  --kaap-status-danger-border: #5A2A2D;
+  --kaap-status-warning-subtle: #2E2614;
+  --kaap-status-warning-border: #5C4A1E;
+  --kaap-focus-gap: #0B0C0E;
   --kaap-font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-medium: "Atkinson Hyperlegible Next Medium", "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-semibold: "Atkinson Hyperlegible Next SemiBold", "Atkinson Hyperlegible Next", system-ui, sans-serif;
@@ -33,7 +34,7 @@
   --kaap-bg-sidebar: #EEF0F3;
   --kaap-bg-surface: #FFFFFF;
   --kaap-bg-elevated: #FFFFFF;
-  --kaap-bg-hover: #EEF0F3;
+  --kaap-bg-hover: #E2E5EA;
   --kaap-border-default: #E2E5EA;
   --kaap-border-strong: #AEB5BF;
   --kaap-text-primary: #121417;
@@ -46,10 +47,11 @@
   --kaap-status-danger: #872529;
   --kaap-status-warning: #61440E;
   --kaap-bg-on-accent-tint: #216247;
-  --kaap-status-danger-subtle: #F5EEEE;
-  --kaap-status-danger-border: #D5B3B4;
-  --kaap-status-warning-subtle: #F2F0EC;
-  --kaap-status-warning-border: #C8BEAB;
+  --kaap-status-danger-subtle: #FDECEC;
+  --kaap-status-danger-border: #F2B8BA;
+  --kaap-status-warning-subtle: #FDF3DC;
+  --kaap-status-warning-border: #EBC97A;
+  --kaap-focus-gap: #FFFFFF;
 }
 @media (prefers-color-scheme: light) {
   [data-theme="system"] {
@@ -57,7 +59,7 @@
     --kaap-bg-sidebar: #EEF0F3;
     --kaap-bg-surface: #FFFFFF;
     --kaap-bg-elevated: #FFFFFF;
-    --kaap-bg-hover: #EEF0F3;
+    --kaap-bg-hover: #E2E5EA;
     --kaap-border-default: #E2E5EA;
     --kaap-border-strong: #AEB5BF;
     --kaap-text-primary: #121417;
@@ -70,9 +72,10 @@
     --kaap-status-danger: #872529;
     --kaap-status-warning: #61440E;
     --kaap-bg-on-accent-tint: #216247;
-    --kaap-status-danger-subtle: #F5EEEE;
-    --kaap-status-danger-border: #D5B3B4;
-    --kaap-status-warning-subtle: #F2F0EC;
-    --kaap-status-warning-border: #C8BEAB;
+    --kaap-status-danger-subtle: #FDECEC;
+    --kaap-status-danger-border: #F2B8BA;
+    --kaap-status-warning-subtle: #FDF3DC;
+    --kaap-status-warning-border: #EBC97A;
+    --kaap-focus-gap: #FFFFFF;
   }
 }

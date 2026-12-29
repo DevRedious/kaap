@@ -6,7 +6,31 @@ use super::{ForcedState, Kbd, activates, classes, flag};
 use crate::icons::{Icon, IconName};
 use crate::theme::Token;
 
+/// Left edge of the text inside a field, in pixels (border and padding).
+const SECRET_TEXT_LEFT: usize = 15;
+/// Extra left offset of the text when the field has a leading icon.
+const SECRET_ICON_SHIFT: usize = 30;
+/// Width of a secret dot plus the gap that follows it.
+const SECRET_DOT_ADVANCE: usize = 10;
+
+/// Tells whether a key press would copy or cut the selection.
+///
+/// Blitz copies from any input, `type="password"` included, so a secret field
+/// cancels these two shortcuts. Pasting stays possible.
+fn copies_or_cuts(event: &KeyboardEvent) -> bool {
+    let modifiers = event.modifiers();
+    let command = modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META);
+    command
+        && matches!(
+            event.key(),
+            Key::Character(text) if matches!(text.to_lowercase().as_str(), "c" | "x")
+        )
+}
+
 /// Labelled text field, 44 pixels high.
+///
+/// With `secret`, the typed text is never painted, never placed in a text node,
+/// and cannot be copied: the field shows one dot per character.
 #[component]
 pub fn TextField(
     /// Label shown above the field. Also its accessible name.
@@ -19,7 +43,7 @@ pub fn TextField(
     /// Optional leading icon.
     #[props(default)]
     icon: Option<IconName>,
-    /// Hides the typed characters.
+    /// Shows one dot per character instead of the typed text.
     #[props(default)]
     secret: bool,
     /// Help text shown under the field.
@@ -55,12 +79,13 @@ pub fn TextField(
         flag(disabled, "is-disabled"),
         forced.class(),
     ]);
-    let kind = if secret { "password" } else { "text" };
-    let shown = if secret {
-        "\u{2022}".repeat(value.chars().count())
-    } else {
-        value.clone()
-    };
+    let secret_class = classes(&[&input_class, "k-field__input--secret"]);
+    // A secret is never given to the text painter: the component draws one
+    // fixed-width dot per character and its own caret after the last dot.
+    let dot_count = if secret { value.chars().count() } else { 0 };
+    let caret_left = SECRET_TEXT_LEFT
+        + if icon.is_some() { SECRET_ICON_SHIFT } else { 0 }
+        + dot_count * SECRET_DOT_ADVANCE;
     rsx! {
         label { class: "k-field",
             span { class: "k-field__label", "{label}" }
@@ -73,6 +98,13 @@ pub fn TextField(
                         Icon { name: icon, color: Token::TextMuted, size: 18 }
                     }
                 }
+                if secret {
+                    span { class: "k-field__dots", aria_hidden: "true",
+                        for index in 0..dot_count {
+                            span { key: "{index}", class: "k-field__dot" }
+                        }
+                    }
+                }
                 if disabled {
                     // Not an `input`: Blitz keeps every input focusable and editable.
                     span {
@@ -80,12 +112,34 @@ pub fn TextField(
                         role: "textbox",
                         aria_label: "{label}",
                         aria_disabled: "true",
-                        "{shown}"
+                        if !secret {
+                            "{value}"
+                        }
+                    }
+                } else if secret {
+                    input {
+                        class: "{secret_class}",
+                        r#type: "password",
+                        value: "{value}",
+                        aria_label: "{label}",
+                        aria_invalid: "{invalid}",
+                        aria_disabled: "false",
+                        onkeydown: move |event| {
+                            if copies_or_cuts(&event) {
+                                event.prevent_default();
+                            }
+                        },
+                        oninput: move |event| oninput.call(event.value()),
+                    }
+                    span {
+                        class: "k-field__caret",
+                        aria_hidden: "true",
+                        style: "left: min({caret_left}px, calc(100% - 16px));",
                     }
                 } else {
                     input {
                         class: "{input_class}",
-                        r#type: "{kind}",
+                        r#type: "text",
                         value: "{value}",
                         placeholder: "{placeholder}",
                         aria_label: "{label}",

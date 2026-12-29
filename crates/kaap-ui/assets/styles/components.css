@@ -43,11 +43,15 @@ main {
   line-height: 20px;
 }
 
-/* Focus ring */
+/* Focus ring: a 2px gap, then a 2px accent ring. Blitz draws `outline` on the
+ * border edge and ignores `outline-offset`, so the ring is made of two spread
+ * shadows. A shadow without blur is not painted at all, hence the 0.3px blur.
+ * The gap token is the darkest (dark) or lightest (light) surface, which
+ * separates the ring from an accent-filled control. */
 .k-focusable:focus,
 .k-focusable.is-focus {
-  outline: 2px solid var(--kaap-accent-default);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0.3px 2px var(--kaap-focus-gap), 0 0 0.3px 4px var(--kaap-accent-default);
 }
 
 /* Short color transitions. Blitz animates them but does not evaluate
@@ -164,8 +168,9 @@ main {
 
 .k-btn--primary:active,
 .k-btn--primary.is-pressed {
-  background: var(--kaap-accent-default);
-  border-color: var(--kaap-text-on-accent);
+  padding: 0 19px;
+  border: 2px solid var(--kaap-text-on-accent);
+  background: var(--kaap-accent-hover);
 }
 
 .k-btn--secondary {
@@ -304,7 +309,9 @@ main {
 
 /* Text field: 44 high, radius 10.
  * Blitz has no :focus-within and sends no focus events, so the input itself
- * carries the border and the focus ring. Icons are laid over it. */
+ * carries the border and the focus ring. Icons are laid over it. An input clips
+ * its own shadows, so its ring is an outline: a field is never accent-filled,
+ * and the outline keeps 3:1 against it. */
 .k-field {
   display: flex;
   flex-direction: column;
@@ -362,7 +369,6 @@ main {
 .k-field__input.is-focus {
   border-color: var(--kaap-accent-default);
   outline: 2px solid var(--kaap-accent-default);
-  outline-offset: 2px;
 }
 
 .k-field__input.is-invalid {
@@ -373,6 +379,55 @@ main {
 .k-field__input.is-disabled:hover {
   border-color: var(--kaap-border-default);
   color: var(--kaap-text-muted);
+}
+
+/* Secret field. Blitz does not mask `type="password"`, paints the caret in
+ * black and the selection from the real glyph widths. The real text is therefore
+ * never painted: the input has a zero font size and a transparent color, and
+ * the component draws fixed-width dots and its own caret (see ADR 0014). */
+.kaap-root .k-field__input--secret {
+  color: transparent;
+  font-size: 0;
+  line-height: 0;
+}
+
+.k-field__dots {
+  position: absolute;
+  top: 19px;
+  left: 15px;
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.k-field__box--leading .k-field__dots {
+  left: 45px;
+}
+
+.k-field__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--kaap-text-primary);
+}
+
+.k-field__box.is-disabled .k-field__dot {
+  background: var(--kaap-text-muted);
+}
+
+.k-field__caret {
+  position: absolute;
+  top: 12px;
+  display: none;
+  width: 2px;
+  height: 20px;
+  background: var(--kaap-text-primary);
+}
+
+.k-field__input--secret:focus + .k-field__caret,
+.k-field__input--secret.is-focus + .k-field__caret {
+  display: block;
 }
 
 .k-field__placeholder {
@@ -447,7 +502,6 @@ main {
 .k-search__input.is-focus {
   border-color: var(--kaap-accent-default);
   outline: 2px solid var(--kaap-accent-default);
-  outline-offset: 2px;
 }
 
 .k-search__input.is-disabled,
@@ -537,7 +591,6 @@ main {
 
 .k-folder:hover,
 .k-folder.is-hover {
-  border-color: var(--kaap-border-strong);
   background: var(--kaap-bg-hover);
 }
 
@@ -612,6 +665,14 @@ main {
 
 .k-message.is-selected {
   background: var(--kaap-bg-elevated);
+}
+
+/* The row clips its content, which would also clip the shadow ring. Its fill
+ * is never the accent color, so a plain outline keeps 3:1 against it. */
+.k-message:focus,
+.k-message.is-focus {
+  outline: 2px solid var(--kaap-accent-default);
+  box-shadow: none;
 }
 
 .k-message__bar {

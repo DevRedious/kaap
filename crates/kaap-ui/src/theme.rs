@@ -111,16 +111,18 @@ pub enum Token {
     StatusDanger,
     /// Warning text and marks.
     StatusWarning,
-    /// Shortcut capsule placed on an accent fill (derived).
+    /// Shortcut capsule placed on an accent fill (computed).
     BgOnAccentTint,
-    /// Error banner background (derived).
+    /// Error banner background.
     StatusDangerSubtle,
-    /// Error banner border (derived).
+    /// Error banner border.
     StatusDangerBorder,
-    /// Warning banner background (derived).
+    /// Warning banner background.
     StatusWarningSubtle,
-    /// Warning banner border (derived).
+    /// Warning banner border.
     StatusWarningBorder,
+    /// Gap drawn between a focused control and its focus ring.
+    FocusGap,
 }
 
 impl Token {
@@ -144,13 +146,14 @@ impl Token {
         Self::StatusWarning,
     ];
 
-    /// Tokens computed from the base palette, in file order.
-    pub const DERIVED: [Self; 5] = [
+    /// Tokens added by the interface to the brand palette, in file order.
+    pub const DERIVED: [Self; 6] = [
         Self::BgOnAccentTint,
         Self::StatusDangerSubtle,
         Self::StatusDangerBorder,
         Self::StatusWarningSubtle,
         Self::StatusWarningBorder,
+        Self::FocusGap,
     ];
 
     /// Kebab-case token name, without the `--kaap-` prefix.
@@ -178,6 +181,7 @@ impl Token {
             Self::StatusDangerBorder => "status-danger-border",
             Self::StatusWarningSubtle => "status-warning-subtle",
             Self::StatusWarningBorder => "status-warning-border",
+            Self::FocusGap => "focus-gap",
         }
     }
 
@@ -276,12 +280,13 @@ struct Palette {
     text_on_accent: Color,
     status_danger: Color,
     status_warning: Color,
+    status_danger_subtle: Color,
+    status_danger_border: Color,
+    status_warning_subtle: Color,
+    status_warning_border: Color,
+    focus_gap: Color,
     /// Opacity of `text-on-accent` over `accent-default` for the shortcut capsule.
     on_accent_tint_percent: u32,
-    /// Opacity of a status color over `bg-surface` for banner backgrounds.
-    status_subtle_percent: u32,
-    /// Opacity of a status color over `bg-surface` for banner borders.
-    status_border_percent: u32,
 }
 
 impl Palette {
@@ -306,18 +311,11 @@ impl Palette {
             Token::BgOnAccentTint => self
                 .text_on_accent
                 .over(self.accent_default, self.on_accent_tint_percent),
-            Token::StatusDangerSubtle => self
-                .status_danger
-                .over(self.bg_surface, self.status_subtle_percent),
-            Token::StatusDangerBorder => self
-                .status_danger
-                .over(self.bg_surface, self.status_border_percent),
-            Token::StatusWarningSubtle => self
-                .status_warning
-                .over(self.bg_surface, self.status_subtle_percent),
-            Token::StatusWarningBorder => self
-                .status_warning
-                .over(self.bg_surface, self.status_border_percent),
+            Token::StatusDangerSubtle => self.status_danger_subtle,
+            Token::StatusDangerBorder => self.status_danger_border,
+            Token::StatusWarningSubtle => self.status_warning_subtle,
+            Token::StatusWarningBorder => self.status_warning_border,
+            Token::FocusGap => self.focus_gap,
         }
     }
 }
@@ -339,9 +337,12 @@ const DARK: Palette = Palette {
     text_on_accent: Color::from_rgb(0x0B_0C_0E),
     status_danger: Color::from_rgb(0xF8_A7_AA),
     status_warning: Color::from_rgb(0xF2_B8_4B),
+    status_danger_subtle: Color::from_rgb(0x2A_17_19),
+    status_danger_border: Color::from_rgb(0x5A_2A_2D),
+    status_warning_subtle: Color::from_rgb(0x2E_26_14),
+    status_warning_border: Color::from_rgb(0x5C_4A_1E),
+    focus_gap: Color::from_rgb(0x0B_0C_0E),
     on_accent_tint_percent: 16,
-    status_subtle_percent: 12,
-    status_border_percent: 45,
 };
 
 const LIGHT: Palette = Palette {
@@ -349,7 +350,7 @@ const LIGHT: Palette = Palette {
     bg_sidebar: Color::from_rgb(0xEE_F0_F3),
     bg_surface: Color::from_rgb(0xFF_FF_FF),
     bg_elevated: Color::from_rgb(0xFF_FF_FF),
-    bg_hover: Color::from_rgb(0xEE_F0_F3),
+    bg_hover: Color::from_rgb(0xE2_E5_EA),
     border_default: Color::from_rgb(0xE2_E5_EA),
     border_strong: Color::from_rgb(0xAE_B5_BF),
     text_primary: Color::from_rgb(0x12_14_17),
@@ -361,11 +362,14 @@ const LIGHT: Palette = Palette {
     text_on_accent: Color::from_rgb(0xFF_FF_FF),
     status_danger: Color::from_rgb(0x87_25_29),
     status_warning: Color::from_rgb(0x61_44_0E),
-    // The brief asks for 20 %, but white text on that tint only reaches 5.3:1.
-    // 8 % is the strongest tint that keeps the capsule text at 7:1 (see ADR 0014).
+    status_danger_subtle: Color::from_rgb(0xFD_EC_EC),
+    status_danger_border: Color::from_rgb(0xF2_B8_BA),
+    status_warning_subtle: Color::from_rgb(0xFD_F3_DC),
+    status_warning_border: Color::from_rgb(0xEB_C9_7A),
+    focus_gap: Color::from_rgb(0xFF_FF_FF),
+    // 20 % would leave white text at 5.3:1. 8 % is the strongest tint that keeps
+    // the capsule text at 7:1 (see ADR 0014).
     on_accent_tint_percent: 8,
-    status_subtle_percent: 8,
-    status_border_percent: 35,
 };
 
 /// Font stack for interface text.
@@ -740,13 +744,71 @@ mod tests {
     }
 
     #[test]
+    fn banner_colors_are_the_mockup_values() {
+        let expected = [
+            (ThemeMode::Dark, Token::StatusDangerSubtle, "#2A1719"),
+            (ThemeMode::Dark, Token::StatusDangerBorder, "#5A2A2D"),
+            (ThemeMode::Dark, Token::StatusWarningSubtle, "#2E2614"),
+            (ThemeMode::Dark, Token::StatusWarningBorder, "#5C4A1E"),
+            (ThemeMode::Light, Token::StatusDangerSubtle, "#FDECEC"),
+            (ThemeMode::Light, Token::StatusDangerBorder, "#F2B8BA"),
+            (ThemeMode::Light, Token::StatusWarningSubtle, "#FDF3DC"),
+            (ThemeMode::Light, Token::StatusWarningBorder, "#EBC97A"),
+        ];
+        for (mode, token, hex) in expected {
+            assert_eq!(
+                mode.color(token).hex(),
+                hex,
+                "{} {}",
+                mode.id(),
+                token.name()
+            );
+        }
+    }
+
+    #[test]
+    fn hover_and_focus_gap_stand_out_from_their_surroundings() {
+        for mode in ThemeMode::ALL {
+            // A hovered or selected folder must show on the sidebar and on the window.
+            assert_ne!(mode.color(Token::BgHover), mode.color(Token::BgSidebar));
+            assert_ne!(mode.color(Token::BgHover), mode.color(Token::BgApp));
+            // The focus ring contrasts with every background it can sit on, and the
+            // gap separates it from accent-filled controls (3:1 for graphics).
+            let ring = mode.color(Token::AccentDefault);
+            for background in [
+                Token::BgApp,
+                Token::BgSidebar,
+                Token::BgSurface,
+                Token::BgElevated,
+                Token::BgHover,
+            ] {
+                assert!(
+                    ring.contrast_ratio(mode.color(background)) >= 3.0,
+                    "{} ring on {}",
+                    mode.id(),
+                    background.name()
+                );
+            }
+            let gap = mode.color(Token::FocusGap);
+            for fill in [Token::AccentDefault, Token::AccentHover] {
+                assert!(
+                    gap.contrast_ratio(mode.color(fill)) >= 3.0,
+                    "{} gap next to {}",
+                    mode.id(),
+                    fill.name()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn brand_palette_values_are_the_specified_ones() {
         let expected_dark = [
             "#121417", "#0B0C0E", "#181B1F", "#1F2328", "#2A2F36", "#2A2F36", "#3A414A", "#E6E8EC",
             "#C9CED6", "#B7BDC5", "#3DDC97", "#7BE8B7", "#0E3B2A", "#0B0C0E", "#F8A7AA", "#F2B84B",
         ];
         let expected_light = [
-            "#F7F8FA", "#EEF0F3", "#FFFFFF", "#FFFFFF", "#EEF0F3", "#E2E5EA", "#AEB5BF", "#121417",
+            "#F7F8FA", "#EEF0F3", "#FFFFFF", "#FFFFFF", "#E2E5EA", "#E2E5EA", "#AEB5BF", "#121417",
             "#3A414A", "#434953", "#0E5437", "#0A422C", "#DDF7EB", "#FFFFFF", "#872529", "#61440E",
         ];
         for (token, hex) in Token::BASE.iter().zip(expected_dark) {

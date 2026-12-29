@@ -10,7 +10,7 @@ KAAP = **Keep All Accounts Private**.
 | `wordmark/` | Wordmark KAAP seul, assemblage horizontal (enveloppe sans K + KAAP), assemblage vertical. SVG et PNG, sombre et clair. |
 | `banners/` | `kaap-social-preview` : image de partage GitHub (1280 x 640). `kaap-readme-header-*` : en-tête du README (1600 x 400, PNG en x2). |
 | `master/` | `kaap-k-master.svg` : le K de référence (version C, coins extérieurs arrondis, creux pointus). |
-| `colors/` | Jetons de couleur en CSS (`kaap-tokens.css`) et JSON (`kaap-tokens.json`). |
+| `colors/` | Jetons de couleur en CSS (`kaap-tokens.css`) et JSON (`kaap-tokens.json`). Fichiers générés depuis `crates/kaap-ui/src/theme.rs` (`cargo run -p kaap-ui --example export_tokens`), à ne pas modifier à la main. Chaque couple texte et fond utilisé par l'interface atteint un contraste de 7:1. |
 | `fonts/` | Atkinson Hyperlegible Next (400, 500, 600) et Mono (400, 500), sous licence OFL. Sous-ensemble latin. |
 
 ## Règles d'usage

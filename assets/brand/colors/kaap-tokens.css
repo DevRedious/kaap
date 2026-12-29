@@ -1,5 +1,6 @@
-/* KAAP color tokens. Dark is the default theme, light is opt-in. */
-:root {
+/* KAAP color tokens. Generated from crates/kaap-ui/src/theme.rs, do not edit by hand. */
+/* Dark is the default theme. Every text and background pair used by the interface reaches 7:1. */
+:root, [data-theme="dark"] {
   --kaap-bg-app: #121417;
   --kaap-bg-sidebar: #0B0C0E;
   --kaap-bg-surface: #181B1F;
@@ -8,16 +9,24 @@
   --kaap-border-default: #2A2F36;
   --kaap-border-strong: #3A414A;
   --kaap-text-primary: #E6E8EC;
-  --kaap-text-secondary: #AEB5BF;
-  --kaap-text-muted: #8A93A0;
+  --kaap-text-secondary: #C9CED6;
+  --kaap-text-muted: #B7BDC5;
   --kaap-accent-default: #3DDC97;
   --kaap-accent-hover: #7BE8B7;
   --kaap-accent-subtle: #0E3B2A;
   --kaap-text-on-accent: #0B0C0E;
-  --kaap-status-danger: #F2555A;
+  --kaap-status-danger: #F8A7AA;
   --kaap-status-warning: #F2B84B;
+  --kaap-bg-on-accent-tint: #35BB81;
+  --kaap-status-danger-subtle: #332C30;
+  --kaap-status-danger-border: #7D5A5E;
+  --kaap-status-warning-subtle: #322E24;
+  --kaap-status-warning-border: #7A6233;
   --kaap-font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --kaap-font-sans-medium: "Atkinson Hyperlegible Next Medium", "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --kaap-font-sans-semibold: "Atkinson Hyperlegible Next SemiBold", "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+  --kaap-font-mono-medium: "Atkinson Hyperlegible Mono Medium", "Atkinson Hyperlegible Mono", ui-monospace, monospace;
 }
 [data-theme="light"] {
   --kaap-bg-app: #F7F8FA;
@@ -29,11 +38,41 @@
   --kaap-border-strong: #AEB5BF;
   --kaap-text-primary: #121417;
   --kaap-text-secondary: #3A414A;
-  --kaap-text-muted: #5B6370;
-  --kaap-accent-default: #1A9E68;
-  --kaap-accent-hover: #137A50;
+  --kaap-text-muted: #434953;
+  --kaap-accent-default: #0E5437;
+  --kaap-accent-hover: #0A422C;
   --kaap-accent-subtle: #DDF7EB;
   --kaap-text-on-accent: #FFFFFF;
-  --kaap-status-danger: #C93A3F;
-  --kaap-status-warning: #B7801A;
+  --kaap-status-danger: #872529;
+  --kaap-status-warning: #61440E;
+  --kaap-bg-on-accent-tint: #216247;
+  --kaap-status-danger-subtle: #F5EEEE;
+  --kaap-status-danger-border: #D5B3B4;
+  --kaap-status-warning-subtle: #F2F0EC;
+  --kaap-status-warning-border: #C8BEAB;
+}
+@media (prefers-color-scheme: light) {
+  [data-theme="system"] {
+    --kaap-bg-app: #F7F8FA;
+    --kaap-bg-sidebar: #EEF0F3;
+    --kaap-bg-surface: #FFFFFF;
+    --kaap-bg-elevated: #FFFFFF;
+    --kaap-bg-hover: #EEF0F3;
+    --kaap-border-default: #E2E5EA;
+    --kaap-border-strong: #AEB5BF;
+    --kaap-text-primary: #121417;
+    --kaap-text-secondary: #3A414A;
+    --kaap-text-muted: #434953;
+    --kaap-accent-default: #0E5437;
+    --kaap-accent-hover: #0A422C;
+    --kaap-accent-subtle: #DDF7EB;
+    --kaap-text-on-accent: #FFFFFF;
+    --kaap-status-danger: #872529;
+    --kaap-status-warning: #61440E;
+    --kaap-bg-on-accent-tint: #216247;
+    --kaap-status-danger-subtle: #F5EEEE;
+    --kaap-status-danger-border: #D5B3B4;
+    --kaap-status-warning-subtle: #F2F0EC;
+    --kaap-status-warning-border: #C8BEAB;
+  }
 }

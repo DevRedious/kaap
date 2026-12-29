@@ -23,7 +23,8 @@
     "status-warning-border": "#5C4A1E",
     "focus-gap": "#0B0C0E",
     "field-active-bg": "#E6E8EC",
-    "field-active-text": "#121417"
+    "field-active-text": "#121417",
+    "field-active-muted": "#434A54"
   },
   "light": {
     "bg-app": "#F7F8FA",
@@ -49,6 +50,7 @@
     "status-warning-border": "#EBC97A",
     "focus-gap": "#FFFFFF",
     "field-active-bg": "#FFFFFF",
-    "field-active-text": "#121417"
+    "field-active-text": "#121417",
+    "field-active-muted": "#434A54"
   }
 }

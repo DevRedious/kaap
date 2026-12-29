@@ -14,8 +14,9 @@ use kaap_render::EmbeddedMail;
 use kaap_ui::icons::IconName;
 use kaap_ui::inbox::{
     AccountView, AppView, AttachmentView, EmptyReason, FocusRequest, FocusTarget, FolderView,
-    InboxAction, InboxView, ListFilter, ListState, ListView, MailBody, MessageHeaderView,
-    MessageRowView, MessageView, Notice, PAGE_SIZE, PageView, ReadingView, RemoteContent, SyncView,
+    InboxAction, InboxView, LinkPromptView, ListFilter, ListState, ListView, MailBody,
+    MessageHeaderView, MessageRowView, MessageView, Notice, PAGE_SIZE, PageView, ReadingView,
+    RemoteContent, SyncView,
 };
 
 use crate::backend::{
@@ -23,6 +24,7 @@ use crate::backend::{
     SyncFailure,
 };
 use crate::format::{clock_time, display_name, header_dates, human_size, initials, list_time};
+use crate::link::inspect;
 use crate::net::RemoteGate;
 
 /// What the window shows and everything needed to answer the reader.
@@ -686,9 +688,24 @@ impl InboxState {
                     show_detail: *show_detail,
                 },
             },
-            link_prompt: self.link.clone(),
+            link_prompt: self.link.as_deref().map(|url| self.link_view(url)),
             focus: self.focus.clone(),
         }
+    }
+
+    /// Confirmation for a clicked link, with the texts the open mail shows for
+    /// the links leading to that address.
+    fn link_view(&self, url: &str) -> LinkPromptView {
+        let texts: Vec<&str> = match &self.reading {
+            Reading::Ready { mail, .. } => mail
+                .links
+                .iter()
+                .filter(|link| link.url == url)
+                .map(|link| link.text.as_str())
+                .collect(),
+            _ => Vec::new(),
+        };
+        inspect(url, &texts)
     }
 
     fn reading_view(&self, now: DateTime<FixedOffset>) -> ReadingView {

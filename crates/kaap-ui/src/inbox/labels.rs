@@ -113,6 +113,18 @@ pub struct InboxLabels {
     pub link_open: &'static str,
     /// Link dialog cancel button.
     pub link_cancel: &'static str,
+    /// Heading of the real domain in the link confirmation.
+    pub link_host: &'static str,
+    /// Heading of the full address in the link confirmation.
+    pub link_address: &'static str,
+    /// Title of a warning in the link confirmation.
+    pub link_warning: &'static str,
+    /// Warning: the link text shows another domain (the domain follows).
+    pub link_warn_text: &'static str,
+    /// Warning: the address carries an identifier before `@`.
+    pub link_warn_credentials: &'static str,
+    /// Warning: the domain is written in punycode.
+    pub link_warn_punycode: &'static str,
 }
 
 impl InboxLabels {
@@ -173,6 +185,12 @@ impl InboxLabels {
         link_text: "Vérifie l'adresse : c'est elle qui s'ouvrira dans ton navigateur.",
         link_open: "Ouvrir dans le navigateur",
         link_cancel: "Annuler",
+        link_host: "Ce lien mène vers",
+        link_address: "Adresse complète",
+        link_warning: "À vérifier avant d'ouvrir",
+        link_warn_text: "Le texte du lien affiche une autre adresse :",
+        link_warn_credentials: "L'adresse contient un identifiant avant « @ ». Le vrai domaine est celui affiché ci-dessus, pas ce qui précède « @ ».",
+        link_warn_punycode: "Ce domaine est écrit en punycode (« xn-- »). Il peut imiter un autre nom avec des lettres qui se ressemblent.",
     };
 }
 

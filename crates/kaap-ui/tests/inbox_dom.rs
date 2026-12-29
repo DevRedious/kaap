@@ -23,7 +23,8 @@ use dioxus_native_dom::{DioxusDocument, DocumentConfig};
 use kaap_render::LocalOnlyNetProvider;
 use kaap_ui::ThemeRoot;
 use kaap_ui::inbox::{
-    AppScreen, AppView, FocusRequest, FocusTarget, InboxAction, InboxView, Notice, ReadingView,
+    AppScreen, AppView, FocusRequest, FocusTarget, InboxAction, InboxView, LinkPromptView,
+    LinkWarning, ListState, Notice, ReadingView,
 };
 use kaap_ui::theme::ThemeChoice;
 use keyboard_types::{Code, Key, Location, Modifiers};
@@ -161,11 +162,15 @@ struct Screen {
 
 impl Screen {
     fn new(initial: InboxView) -> Self {
+        Self::sized(initial, 1440, 900)
+    }
+
+    fn sized(initial: InboxView, width: u32, height: u32) -> Self {
         let net = Arc::new(RecordingNet::default());
         let navigation = Arc::new(RecordingNavigation::default());
         let log = ActionLog::default();
         let config = DocumentConfig {
-            viewport: Some(Viewport::new(1440, 900, 1.0, ColorScheme::Dark)),
+            viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
             net_provider: Some(net.clone()),
             navigation_provider: Some(navigation.clone()),
             html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
@@ -280,6 +285,21 @@ impl Screen {
     }
 
     /// Finds a point of the screen that lands on `node_id`, the way a pointer would.
+    /// Left, top, width and height of a node in the window.
+    fn frame(&self, node_id: usize) -> Result<[f32; 4], String> {
+        let node = self.doc.inner.get_node(node_id).ok_or("missing node")?;
+        let size = node.final_layout.size;
+        let (mut left, mut top) = (0.0_f32, 0.0_f32);
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let node = self.doc.inner.get_node(id).ok_or("missing node")?;
+            left += node.final_layout.location.x;
+            top += node.final_layout.location.y;
+            current = node.parent;
+        }
+        Ok([left, top, size.width, size.height])
+    }
+
     fn point_on(&self, node_id: usize) -> Result<(f32, f32), String> {
         for y in (0..900_u16).step_by(3) {
             for x in (0..1440_u16).step_by(5) {
@@ -401,7 +421,7 @@ fn a_clicked_link_is_reported_with_its_real_address() -> TestResult {
     screen.settle();
     let link = screen.one(".k-mail__html a")?;
     // The mail shows one address and points to another.
-    assert_eq!(screen.text(link), "https://bank.example.org/login");
+    assert_eq!(screen.text(link), "https://bank.example.net/login");
     let (x, y) = screen.point_on(link)?;
     screen.click_at(x, y);
 
@@ -420,13 +440,18 @@ fn a_clicked_link_is_reported_with_its_real_address() -> TestResult {
 #[test]
 fn the_link_dialog_shows_the_address_and_cancels_by_default() -> TestResult {
     let mut view = inbox_view::sample_inbox();
-    view.link_prompt = Some(MAIL_LINK.to_string());
+    view.link_prompt = Some(LinkPromptView::new("example.org", MAIL_LINK));
     let mut screen = Screen::new(view);
     screen.settle();
 
     let dialog = screen.one(".k-dialog")?;
     assert!(screen.text(dialog).contains(MAIL_LINK));
-    assert!(!screen.text(dialog).contains("bank.example.org"));
+    // The real domain stands alone, above the full address and larger than it.
+    let domain = screen.one(".k-dialog__domain")?;
+    assert_eq!(screen.text(domain).trim(), "example.org");
+    let address = screen.one(".k-dialog__url")?;
+    assert!(screen.frame(domain)?[1] < screen.frame(address)?[1]);
+    assert_eq!(screen.select(".k-dialog .k-banner")?.len(), 0);
     // Focus is on "Annuler": Enter must not open anything.
     let focused = screen.focused().ok_or("nothing is focused")?;
     assert_eq!(screen.text(focused).trim(), "Annuler");
@@ -440,12 +465,103 @@ fn the_link_dialog_shows_the_address_and_cancels_by_default() -> TestResult {
     assert!(screen.focused_class().contains("k-message"));
 
     let mut view = inbox_view::sample_inbox();
-    view.link_prompt = Some(MAIL_LINK.to_string());
+    view.link_prompt = Some(LinkPromptView::new("example.org", MAIL_LINK));
     let mut screen = Screen::new(view);
     screen.settle();
     let open = screen.button_named("Ouvrir dans le navigateur")?;
     screen.press(open);
     assert_eq!(screen.log.take(), vec![InboxAction::ConfirmLink]);
+    Ok(())
+}
+
+#[test]
+fn the_link_dialog_warns_about_misleading_links() -> TestResult {
+    let mut view = inbox_view::sample_inbox();
+    view.link_prompt = Some(LinkPromptView {
+        host: "xn--exmple-cua.net".to_string(),
+        url: "https://example.org@xn--exmple-cua.net/login".to_string(),
+        warnings: vec![
+            LinkWarning::TextShowsOtherDomain {
+                shown: "bank.example.org".to_string(),
+            },
+            LinkWarning::Credentials,
+            LinkWarning::Punycode,
+        ],
+    });
+    let mut screen = Screen::sized(view, 1024, 640);
+    screen.settle();
+
+    assert_eq!(screen.select(".k-dialog .k-banner--warning")?.len(), 1);
+    let warnings = screen.select(".k-dialog .k-banner__text")?;
+    assert_eq!(warnings.len(), 3);
+    assert!(screen.text(warnings[0]).contains("bank.example.org"));
+    assert!(screen.text(warnings[1]).contains("identifiant"));
+    assert!(screen.text(warnings[2]).contains("punycode"));
+    // Warnings sit between the real domain and the full address, and the
+    // whole dialog still fits in the smallest window.
+    let domain = screen.one(".k-dialog__domain")?;
+    let address = screen.one(".k-dialog__url")?;
+    assert!(screen.frame(domain)?[1] < screen.frame(warnings[0])?[1]);
+    assert!(screen.frame(warnings[2])?[1] < screen.frame(address)?[1]);
+    let [_, top, _, height] = screen.frame(screen.one(".k-dialog")?)?;
+    assert!(
+        top >= 0.0 && top + height <= 640.0,
+        "dialog from {top}, {height} high"
+    );
+    // A warning does not change the default: focus stays on "Annuler".
+    let focused = screen.focused().ok_or("nothing is focused")?;
+    assert_eq!(screen.text(focused).trim(), "Annuler");
+    Ok(())
+}
+
+#[test]
+fn the_three_columns_fill_the_window_whatever_the_list_holds() -> TestResult {
+    for (width, height) in [(1440_u16, 900_u16), (1024, 640)] {
+        for count in [0_usize, 1, 50] {
+            let view = if count == 0 {
+                inbox_view::empty_inbox()
+            } else {
+                let mut view = inbox_view::sample_inbox();
+                view.list.state = ListState::Ready(inbox_view::sample_rows(count));
+                view
+            };
+            let mut screen = Screen::sized(view, u32::from(width), u32::from(height));
+            screen.settle();
+
+            let (width, height) = (f32::from(width), f32::from(height));
+            let columns = [
+                (".k-sidebar", 0.0, 248.0),
+                (".k-list", 248.0, 420.0),
+                (".k-reading", 668.0, width - 668.0),
+            ];
+            for (selector, left, column_width) in columns {
+                let frame = screen.frame(screen.one(selector)?)?;
+                assert_eq!(
+                    frame,
+                    [left, 0.0, column_width, height],
+                    "{selector} with {count} messages in {width}x{height}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_without_preview_keeps_no_empty_line() -> TestResult {
+    let mut view = inbox_view::sample_inbox();
+    let mut rows = inbox_view::sample_rows(2);
+    rows[1].preview = "First words of the body".to_string();
+    view.list.state = ListState::Ready(rows);
+    let mut screen = Screen::new(view);
+    screen.settle();
+
+    let rows = screen.select(".k-message")?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(screen.select(".k-message__preview")?.len(), 1);
+    assert!((screen.frame(rows[0])?[3] - 59.0).abs() < 0.01);
+    assert!((screen.frame(rows[1])?[3] - 79.0).abs() < 0.01);
+    assert!(screen.text(rows[1]).contains("First words of the body"));
     Ok(())
 }
 
@@ -585,17 +701,7 @@ fn the_caret_of_the_search_field_can_be_seen_in_the_dark_theme() -> TestResult {
         .ok_or("the search field should have focus")?;
     assert!(screen.focused_class().contains("k-search__input"));
 
-    let node = screen.doc.inner.get_node(input).ok_or("missing input")?;
-    let size = node.final_layout.size;
-    let mut left = 0.0_f32;
-    let mut top = 0.0_f32;
-    let mut current = Some(input);
-    while let Some(id) = current {
-        let node = screen.doc.inner.get_node(id).ok_or("missing node")?;
-        left += node.final_layout.location.x;
-        top += node.final_layout.location.y;
-        current = node.parent;
-    }
+    let [left, top, width, height] = screen.frame(input)?;
 
     let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
         |scene| blitz_paint::paint_scene(scene, &screen.doc.inner, 1.0, WIDTH, HEIGHT),
@@ -618,16 +724,16 @@ fn the_caret_of_the_search_field_can_be_seen_in_the_dark_theme() -> TestResult {
     let (x0, y0, x1, y1) = (
         left as u32 + 4,
         top as u32 + 4,
-        (left + size.width) as u32 - 50,
-        (top + size.height) as u32 - 4,
+        (left + width) as u32 - 50,
+        (top + height) as u32 - 4,
     );
 
     // The edited field is light even in the dark theme...
     let background = ThemeMode::Dark.color(Token::FieldActiveBg);
     assert_eq!(color_at(x1, y0), background);
-    // ...so the black caret Blitz paints stands out: a column at least ten
-    // pixels tall that contrasts 3:1 with the field.
-    let tallest = (x0..x1)
+    // ...so the black caret Blitz paints stands out: a column taller than any
+    // letter that contrasts 3:1 with the field, where the text starts.
+    let tallest = (x0 + 28..x0 + 40)
         .map(|x| {
             (y0..y1)
                 .filter(|y| color_at(x, *y).contrast_ratio(background) >= 3.0)
@@ -636,9 +742,31 @@ fn the_caret_of_the_search_field_can_be_seen_in_the_dark_theme() -> TestResult {
         .max()
         .unwrap_or(0);
     assert!(
-        tallest >= 10,
+        tallest >= 14,
         "no visible caret, tallest dark column: {tallest}px"
     );
+
+    // What is drawn over the light field is readable on it: the magnifier on
+    // the left, the placeholder after the caret, the key capsule on the right.
+    let strongest = |from: u32, to: u32| {
+        (from..to)
+            .flat_map(|x| (y0..y1).map(move |y| (x, y)))
+            .map(|(x, y)| color_at(x, y).contrast_ratio(background))
+            .fold(1.0_f64, f64::max)
+    };
+    let magnifier = strongest(x0 + 4, x0 + 26);
+    let placeholder = strongest(x0 + 44, x0 + 120);
+    let capsule = strongest(x1 + 12, x1 + 44);
+    assert!(magnifier >= 3.0, "magnifier at {magnifier:.2}:1");
+    assert!(placeholder >= 7.0, "placeholder at {placeholder:.2}:1");
+    assert!(capsule >= 7.0, "key capsule at {capsule:.2}:1");
+    // None of them keeps the light gray meant for the dark field.
+    let dark_theme_gray = ThemeMode::Dark.color(Token::TextMuted);
+    let leftover = (x0..x1 + 46)
+        .flat_map(|x| (y0..y1).map(move |y| (x, y)))
+        .filter(|(x, y)| color_at(*x, *y) == dark_theme_gray)
+        .count();
+    assert_eq!(leftover, 0, "pixels still in the dark theme gray");
     Ok(())
 }
 

@@ -49,7 +49,7 @@ keyboard-types = "0.7.0"
 
 # Desktop shell: custom launch with a gated network provider (already locked through dioxus-native)
 blitz-shell = "0.2.3"
-blitz-net = "0.2.1"
+reqwest = "0.12.28"
 webbrowser = "1.2.8"
 
 # Mail parsing, sanitization and CSS filtering

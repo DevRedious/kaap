@@ -20,21 +20,22 @@ use dioxus_native::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app::{App, AppContext};
-use crate::net::{GatedNetProvider, LinkInterceptor};
+use crate::net::{GatedNetProvider, GuardedFetcher, LinkInterceptor};
 
 /// Opens the KAAP window and runs it until it is closed.
 ///
-/// Must be called from the main thread, inside the async runtime of `context`,
-/// because the remote fetcher captures the current runtime.
+/// Must be called from the main thread.
 ///
 /// # Errors
-/// Returns an error if the event loop stops abnormally.
+/// Returns an error if the fetcher of remote images cannot be initialized or
+/// if the event loop stops abnormally.
 pub fn launch(context: AppContext, links: UnboundedSender<String>) -> anyhow::Result<()> {
     let event_loop = create_default_event_loop::<BlitzShellEvent>();
 
     let callback = BlitzShellNetCallback::shared(event_loop.create_proxy());
-    let remote = blitz_net::Provider::shared(Arc::clone(&callback));
-    let net = GatedNetProvider::new(Arc::clone(&context.gate), callback, remote);
+    let remote = GuardedFetcher::new(context.runtime.clone(), Arc::clone(&callback))
+        .context("the fetcher of remote images could not be initialized")?;
+    let net = GatedNetProvider::new(Arc::clone(&context.gate), callback, Arc::new(remote));
 
     let mut vdom = VirtualDom::new(App);
     vdom.insert_any_root_context(Box::new(context));

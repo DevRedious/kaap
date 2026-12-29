@@ -17,8 +17,8 @@
 //! or secret store (`kaap-secrets`, `keyring`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ammonia::Builder as AmmoniaBuilder;
 use base64::Engine as _;
@@ -26,10 +26,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use blitz_dom::DocumentConfig;
 use blitz_dom::net::Resource;
 use blitz_html::HtmlDocument;
-use blitz_traits::net::{Bytes, NetCallback, NetHandler, NetProvider, Request, SharedCallback};
+use blitz_traits::net::{
+    Bytes, NetCallback, NetHandler, NetProvider, Request, SharedCallback, Url,
+};
 use cssparser::{Parser, ParserInput, Token};
 use kaap_domain::MessageId;
-use mail_parser::{Message, MessageParser, PartKind};
+use mail_parser::{Message, MessageParser, MessagePart, PartKind};
 use parley::FontContext;
 use thiserror::Error;
 use tracing::debug;
@@ -246,8 +248,23 @@ pub struct EmbeddedMail {
     pub plain_text: String,
     /// Number of remote resources (images, CSS URLs) referenced by the body.
     pub remote_resources: usize,
-    /// Non-inline attachments.
+    /// Attachments, except the images the HTML body displays through `cid:`.
     pub attachments: Vec<AttachmentInfo>,
+    /// Links of the HTML body, with the text each one shows.
+    pub links: Vec<LinkInfo>,
+}
+
+/// Link found in a prepared message.
+///
+/// The document engine reports a clicked link by its address only. Keeping the
+/// text next to the address lets the application warn the reader when a link
+/// shows one address and leads to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// Absolute address, normalized the way the document engine reports it.
+    pub url: String,
+    /// Text shown for the link, with whitespace collapsed. Empty for an image.
+    pub text: String,
 }
 
 /// Prepares a raw RFC 5322 email as a fragment for an application document.
@@ -273,8 +290,8 @@ pub fn prepare_eml_embedded(
         .body_text(0)
         .map_or_default(|text| text.replace("\r\n", "\n"));
 
-    let (html, remote_resources) = if had_html_body {
-        let cid_map = build_cid_map(&message);
+    let cid_map = build_cid_map(&message);
+    let fragment = if had_html_body {
         let mut combined = String::new();
         for part in message.html_body() {
             if matches!(part.kind(), PartKind::Html)
@@ -284,15 +301,16 @@ pub fn prepare_eml_embedded(
             }
         }
         let resolved = replace_cid_uris(&combined, &cid_map);
-        let (fragment, remote) = sanitize_html_fragment(&resolved, allow_remote);
-        (normalize_for_blitz(&fragment), remote)
+        let mut fragment = sanitize_fragment(&resolved, allow_remote);
+        fragment.html = normalize_for_blitz(&fragment.html);
+        fragment
     } else {
-        (String::new(), 0)
+        Fragment::default()
     };
 
     let attachments = message
         .attachments()
-        .filter(|part| part.content_id().is_none() || !had_html_body)
+        .filter(|part| !is_displayed_inline_image(part, &cid_map, &fragment.displayed))
         .map(|part| AttachmentInfo {
             file_name: part
                 .attachment_name()
@@ -303,14 +321,54 @@ pub fn prepare_eml_embedded(
             size_bytes: u64::try_from(part.decoded().len()).unwrap_or(u64::MAX),
         })
         .collect();
+    let links = extract_links(&fragment.html);
 
     Ok(EmbeddedMail {
-        html,
+        html: fragment.html,
         had_html_body,
         plain_text,
-        remote_resources,
+        remote_resources: fragment.remote,
         attachments,
+        links,
     })
+}
+
+/// Whether `part` is an image that the sanitized HTML body really displays.
+///
+/// A `Content-ID` alone proves nothing: several mail services put one on
+/// ordinary attachments. A part is hidden from the attachment list only when it
+/// is an image and its `cid:` address survived sanitization in a place where
+/// the document draws it (an `img` source or an inline style).
+fn is_displayed_inline_image(
+    part: &MessagePart<'_>,
+    cid_map: &HashMap<String, String>,
+    displayed: &[String],
+) -> bool {
+    let is_image = part
+        .content_type()
+        .is_some_and(|content_type| content_type.ctype().eq_ignore_ascii_case("image"));
+    if !is_image {
+        return false;
+    }
+    let Some(data_uri) = part
+        .content_id()
+        .and_then(|raw| cid_map.get(clean_cid(raw)))
+    else {
+        return false;
+    };
+    displayed
+        .iter()
+        .any(|value| value.contains(data_uri.as_str()))
+}
+
+/// Sanitized fragment with what the caller needs to know about it.
+#[derive(Debug, Default)]
+struct Fragment {
+    html: String,
+    /// Number of remote resources referenced, allowed or not.
+    remote: usize,
+    /// Attribute values through which the document draws a `data:` image.
+    displayed: Vec<String>,
 }
 
 /// Sanitizes HTML into a fragment without `<style>` blocks, `class` or `id`,
@@ -320,48 +378,171 @@ pub fn prepare_eml_embedded(
 /// can tell the reader that something was blocked.
 #[must_use]
 pub fn sanitize_html_fragment(input: &str, allow_remote: bool) -> (String, usize) {
+    let fragment = sanitize_fragment(input, allow_remote);
+    (fragment.html, fragment.remote)
+}
+
+fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
     let (without_styles, _dropped_styles) = extract_style_blocks(input);
     let remote = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&remote);
+    let displayed = Arc::new(Mutex::new(Vec::new()));
+    let drawn = Arc::clone(&displayed);
     let url_schemes: HashSet<&str> = ["http", "https", "mailto", "data"].into_iter().collect();
 
-    let cleaned = AmmoniaBuilder::empty()
+    let html = AmmoniaBuilder::empty()
         .tags(allowed_html_tags())
         .tag_attributes(allowed_tag_attributes())
         .generic_attributes(HashSet::from(["style", "dir", "lang"]))
         .filter_style_properties(allowed_style_properties())
         .url_schemes(url_schemes)
         .link_rel(Some("noopener noreferrer"))
-        .attribute_filter(
-            move |element, attribute, value| match (element, attribute) {
+        .attribute_filter(move |element, attribute, value| {
+            let note_drawn = |text: &str| {
+                if let Ok(mut values) = drawn.lock() {
+                    values.push(text.to_string());
+                }
+            };
+            match (element, attribute) {
                 ("img", "src") => {
                     if is_data_image_url(value) {
+                        note_drawn(value);
                         Some(value.into())
-                    } else {
+                    } else if is_remote_url(value) {
                         counter.fetch_add(1, Ordering::Relaxed);
                         allow_remote.then(|| value.into())
+                    } else {
+                        // Unresolved `cid:`, non-image `data:` and the like:
+                        // nothing to draw and nothing to fetch.
+                        None
                     }
                 }
+                // A link is followed in the system browser, which has no use
+                // for an address embedded in the mail itself.
+                ("a", "href") => (!value.trim_start().to_ascii_lowercase().starts_with("data:"))
+                    .then(|| value.into()),
                 (_, "style") => {
                     let remote_urls = count_remote_css_urls(value);
-                    if remote_urls == 0 {
-                        Some(value.into())
+                    let kept = if remote_urls == 0 {
+                        value.to_string()
                     } else {
                         counter.fetch_add(remote_urls, Ordering::Relaxed);
-                        Some(sanitize_css_stylesheet(value, allow_remote).into())
+                        sanitize_css_stylesheet(value, allow_remote)
+                    };
+                    if kept.contains("data:image/") {
+                        note_drawn(&kept);
                     }
+                    Some(kept.into())
                 }
                 _ => Some(value.into()),
-            },
-        )
+            }
+        })
         .clean(&without_styles)
         .to_string();
 
-    (cleaned, remote.load(Ordering::Relaxed))
+    let displayed = displayed.lock().map_or_default(|values| values.clone());
+    Fragment {
+        html,
+        remote: remote.load(Ordering::Relaxed),
+        displayed,
+    }
+}
+
+/// Lists the links of a sanitized fragment with the text each one shows.
+///
+/// The fragment comes out of the sanitizer: tags are lower case and attribute
+/// values are double quoted, which is all this reader relies on.
+fn extract_links(html: &str) -> Vec<LinkInfo> {
+    let mut links = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<a") {
+        let tag = &rest[start..];
+        let tag_len = tag_length(tag);
+        let is_anchor = tag[2..]
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_whitespace() || next == '>');
+        if !is_anchor {
+            rest = &tag[tag_len..];
+            continue;
+        }
+        let href = attribute_value(&tag[..tag_len], "href");
+        let body = &tag[tag_len..];
+        let end = body.find("</a>").unwrap_or(body.len());
+        if let Some(url) = href.and_then(|href| Url::parse(href.trim()).ok()) {
+            links.push(LinkInfo {
+                url: url.to_string(),
+                text: visible_text(&body[..end]),
+            });
+        }
+        rest = &body[end..];
+    }
+    links
+}
+
+/// Length of the tag starting at the beginning of `html`, closing `>` included.
+/// A `>` inside a quoted attribute value does not end the tag.
+fn tag_length(html: &str) -> usize {
+    let mut quoted = false;
+    for (index, byte) in html.bytes().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'>' if !quoted => return index + 1,
+            _ => {}
+        }
+    }
+    html.len()
+}
+
+/// Decoded value of the double-quoted attribute `name` in the tag `tag`.
+fn attribute_value(tag: &str, name: &str) -> Option<String> {
+    let needle = format!(" {name}=\"");
+    let mut quoted = false;
+    for (index, byte) in tag.bytes().enumerate() {
+        if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && tag.as_bytes()[index..].starts_with(needle.as_bytes()) {
+            let value = &tag[index + needle.len()..];
+            let end = value.find('"')?;
+            return Some(unescape_html(&value[..end]));
+        }
+    }
+    None
+}
+
+/// Text of an HTML fragment without its tags, with whitespace collapsed.
+fn visible_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        text.push_str(&rest[..start]);
+        text.push(' ');
+        rest = &rest[start..];
+        rest = &rest[tag_length(rest)..];
+    }
+    text.push_str(rest);
+    unescape_html(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn unescape_html(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 fn is_data_image_url(url: &str) -> bool {
     url.trim().to_ascii_lowercase().starts_with("data:image/")
+}
+
+fn is_remote_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
 }
 
 fn count_remote_css_urls(css: &str) -> usize {
@@ -877,7 +1058,7 @@ fn build_cid_map(message: &Message<'_>) -> HashMap<String, String> {
         let Some(raw_cid) = part.content_id() else {
             continue;
         };
-        let cid = raw_cid.trim().trim_start_matches('<').trim_end_matches('>');
+        let cid = clean_cid(raw_cid);
         if cid.is_empty() {
             continue;
         }
@@ -895,6 +1076,10 @@ fn build_cid_map(message: &Message<'_>) -> HashMap<String, String> {
         map.insert(cid.to_ascii_lowercase(), data_uri);
     }
     map
+}
+
+fn clean_cid(raw: &str) -> &str {
+    raw.trim().trim_start_matches('<').trim_end_matches('>')
 }
 
 fn replace_cid_uris(html: &str, cid_map: &HashMap<String, String>) -> String {
@@ -1104,6 +1289,121 @@ mod tests {
                 file_name: "report.pdf".to_string(),
                 size_bytes: 3,
             }]
+        );
+        Ok(())
+    }
+
+    /// Builds a message with an HTML body and four parts carrying a `Content-ID`.
+    fn mail_with_content_ids(html: &str) -> String {
+        let mut raw = String::from(concat!(
+            "From: sender@example.org\r\n",
+            "To: reader@example.org\r\n",
+            "Subject: Parts\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=\"b1\"\r\n\r\n",
+            "--b1\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        ));
+        raw.push_str(html);
+        raw.push_str("\r\n");
+        let parts: Vec<String> = [
+            ("application/pdf", "unreferenced.pdf", "pdf-free", "AAAA"),
+            ("application/pdf", "referenced.pdf", "pdf-used", "AAAB"),
+            ("image/png", "shown.png", "img-used", "AAAC"),
+            ("image/png", "unreferenced.png", "img-free", "AAAD"),
+        ]
+        .iter()
+        .map(|(content_type, name, cid, payload)| {
+            format!(
+                "--b1\r\nContent-Type: {content_type}; name=\"{name}\"\r\n\
+                 Content-Disposition: attachment; filename=\"{name}\"\r\n\
+                 Content-ID: <{cid}>\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{payload}\r\n"
+            )
+        })
+        .collect();
+        raw.push_str(&parts.concat());
+        raw.push_str("--b1--\r\n");
+        raw
+    }
+
+    fn attachment_names(mail: &EmbeddedMail) -> Vec<&str> {
+        mail.attachments
+            .iter()
+            .map(|attachment| attachment.file_name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_content_id_alone_does_not_hide_an_attachment() -> Result<(), RenderError> {
+        let raw = mail_with_content_ids(concat!(
+            "<html><body><p>Report attached.</p>",
+            "<img src=\"cid:img-used\" alt=\"chart\">",
+            "<a href=\"cid:pdf-used\">the report</a>",
+            "<img src=\"cid:pdf-used\"></body></html>",
+        ));
+        let mail = prepare_eml_embedded(raw.as_bytes(), false)?;
+        // Listed: a PDF nobody references, a PDF referenced through `cid:`
+        // (a PDF is never drawn in the body) and an image nobody references.
+        // Hidden: the one image the body displays.
+        assert_eq!(
+            attachment_names(&mail),
+            vec!["unreferenced.pdf", "referenced.pdf", "unreferenced.png"]
+        );
+        assert!(mail.html.contains("data:image/png;base64,AAAC"));
+        assert!(!mail.html.contains("data:application/pdf"));
+        assert_eq!(mail.remote_resources, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_referenced_where_nothing_draws_it_stays_listed() -> Result<(), RenderError> {
+        // Linked, not displayed: the reader would otherwise never see the file.
+        let raw = mail_with_content_ids(
+            "<html><body><a href=\"cid:img-used\">see the picture</a></body></html>",
+        );
+        let mail = prepare_eml_embedded(raw.as_bytes(), false)?;
+        assert_eq!(mail.attachments.len(), 4);
+        assert!(!mail.html.contains("data:image/png"));
+
+        // Without an HTML body nothing is displayed inline at all.
+        let text_only = raw.replace("text/html", "text/plain");
+        let mail = prepare_eml_embedded(text_only.as_bytes(), false)?;
+        assert_eq!(mail.attachments.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn links_are_listed_with_their_real_address_and_shown_text() -> Result<(), RenderError> {
+        let raw = concat!(
+            "From: sender@example.org\r\n",
+            "Subject: Links\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+            "<p><a href=\"https://login.example.net/a?x=1&amp;y=2\" title=\"a > b\">",
+            "https://bank.example.org/ <b>secure</b>\r\n area</a>",
+            "<a href=\"HTTPS://Example.ORG\"><img src=\"https://example.org/i.png\" alt=\"x>y\"></a>",
+            "<a href=\"relative/page\">relative</a>",
+            "<abbr title=\"not a link\">abbr</abbr>",
+            "<a href=\"mailto:someone@example.org\">write &amp; ask</a></p>\r\n"
+        );
+        let mail = prepare_eml_embedded(raw.as_bytes(), false)?;
+        assert_eq!(
+            mail.links,
+            vec![
+                LinkInfo {
+                    url: "https://login.example.net/a?x=1&y=2".to_string(),
+                    text: "https://bank.example.org/ secure area".to_string(),
+                },
+                LinkInfo {
+                    url: "https://example.org/".to_string(),
+                    text: String::new(),
+                },
+                LinkInfo {
+                    url: "mailto:someone@example.org".to_string(),
+                    text: "write & ask".to_string(),
+                },
+            ]
         );
         Ok(())
     }

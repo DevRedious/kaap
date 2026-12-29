@@ -18,8 +18,8 @@ use kaap_domain::{AccountId, FolderId, MessageId};
 use kaap_provider::{ImapEndpoint, ImapTlsMode, ProviderAdapter};
 use kaap_store::open_or_init_profile_store_at;
 use kaap_ui::inbox::{
-    AppView, EmptyReason, FocusTarget, InboxAction, InboxView, ListFilter, ListState,
-    MessageRowView, ReadingView, RemoteContent, SyncView,
+    AppView, EmptyReason, FocusTarget, InboxAction, InboxView, LinkPromptView, LinkWarning,
+    ListFilter, ListState, MessageRowView, ReadingView, RemoteContent, SyncView,
 };
 
 use crate::support::{
@@ -481,9 +481,21 @@ async fn a_link_shows_its_real_address_before_anything_opens() -> TestResult {
         .act(InboxAction::OpenMessage(harness.ids[0].to_string()))
         .await;
 
+    // The engine reports the address only. The open mail shows this link as
+    // `https://bank.example.net`: the confirmation names the real domain and
+    // says the text shows another one.
     let real = "https://example.org/real-target".to_string();
     harness.state.link_requested(real.clone());
-    assert_eq!(harness.inbox()?.link_prompt, Some(real.clone()));
+    assert_eq!(
+        harness.inbox()?.link_prompt,
+        Some(LinkPromptView {
+            host: "example.org".to_string(),
+            url: real.clone(),
+            warnings: vec![LinkWarning::TextShowsOtherDomain {
+                shown: "bank.example.net".to_string(),
+            }],
+        })
+    );
     assert_eq!(
         harness
             .opener

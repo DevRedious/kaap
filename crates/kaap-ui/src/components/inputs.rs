@@ -201,9 +201,6 @@ pub fn SearchField(
     let show_placeholder = value.is_empty() && !placeholder.is_empty();
     rsx! {
         div { class: "{box_class}", role: "search",
-            if show_placeholder {
-                span { class: "k-search__placeholder", aria_hidden: "true", "{placeholder}" }
-            }
             if disabled {
                 span {
                     class: "{input_class} k-search__input--static",
@@ -225,9 +222,22 @@ pub fn SearchField(
                     onkeydown: move |event| onkeydown.call(event),
                 }
             }
-            // After the field, so it stays visible over the field's own background.
+            // After the field, so a sibling selector can recolor them while
+            // the field is being edited: its background is then light in both
+            // themes. The magnifier carries its color in its drawing, hence
+            // the twin.
+            if show_placeholder {
+                span { class: "k-search__placeholder", aria_hidden: "true", "{placeholder}" }
+            }
             span { class: "k-search__icon",
                 Icon { name: IconName::MagnifyingGlass, color: Token::TextMuted, size: 18 }
+            }
+            span { class: "k-search__icon k-search__icon--active",
+                Icon {
+                    name: IconName::MagnifyingGlass,
+                    color: Token::FieldActiveMuted,
+                    size: 18,
+                }
             }
             if let Some(shortcut) = shortcut {
                 span { class: "k-search__shortcut",

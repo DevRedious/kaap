@@ -25,6 +25,7 @@
   --kaap-focus-gap: #0B0C0E;
   --kaap-field-active-bg: #E6E8EC;
   --kaap-field-active-text: #121417;
+  --kaap-field-active-muted: #434A54;
   --kaap-font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-medium: "Atkinson Hyperlegible Next Medium", "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-semibold: "Atkinson Hyperlegible Next SemiBold", "Atkinson Hyperlegible Next", system-ui, sans-serif;
@@ -56,6 +57,7 @@
   --kaap-focus-gap: #FFFFFF;
   --kaap-field-active-bg: #FFFFFF;
   --kaap-field-active-text: #121417;
+  --kaap-field-active-muted: #434A54;
 }
 @media (prefers-color-scheme: light) {
   [data-theme="system"] {
@@ -83,5 +85,6 @@
     --kaap-focus-gap: #FFFFFF;
     --kaap-field-active-bg: #FFFFFF;
     --kaap-field-active-text: #121417;
+    --kaap-field-active-muted: #434A54;
   }
 }

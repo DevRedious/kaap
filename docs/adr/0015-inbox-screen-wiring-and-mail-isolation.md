@@ -56,9 +56,40 @@ Le mail est inséré dans le document de l'application, sous forme de fragment H
 
 Un mail mis en forme est affiché sur une page claire dans les deux thèmes (jetons du thème clair), car il est écrit pour un fond clair. Un mail en texte brut prend les couleurs du thème.
 
+### Images distantes : adresses publiques seulement
+
+« Afficher les images » ne donne pas à un mail l'accès à la machine ni au réseau local. Trois contrôles s'appliquent, même verrou ouvert.
+
+1. **L'adresse demandée** (`is_public_target`). Sont refusés : `localhost`, `*.localhost`, `*.local`, et toute adresse littérale qui n'est pas publique, en IPv4 comme en IPv6 : non spécifiée, bouclage, privée, lien local, espace partagé `100.64.0.0/10`, multidiffusion, diffusion, plages réservées, ainsi que les formes IPv6 qui enveloppent une telle adresse IPv4 (mappée, compatible, 6to4, NAT64). Les écritures détournées d'une adresse IPv4 (`http://2130706433/`, `http://0x7f.0.0.1/`) sont normalisées avant le contrôle.
+2. **Chaque redirection** (`may_follow_redirect`) : même contrôle sur la cible, cinq redirections au plus.
+3. **La résolution de nom** (`PublicResolver`) : un nom qui pointe vers une adresse non publique est refusé en entier, même si d'autres de ses adresses sont publiques. Les adresses rendues par ce contrôle sont celles que la connexion utilise : une seconde résolution ne peut pas répondre autre chose.
+
+Constat sur `blitz-net` (`0.2.1`) : son client suit jusqu'à dix redirections sans regarder la cible, se connecte là où le nom pointe, et ne se configure pas. Une image `https://exemple.test/a.png` pouvait donc mener à l'interface d'un routeur. `kaap-desktop` ne l'utilise plus : `GuardedFetcher` s'appuie directement sur `reqwest`, dans la version déjà verrouillée par `dioxus-native`, avec les trois contrôles ci-dessus. Il n'envoie ni cookie ni référent, n'accepte que `GET`, borne une réponse à 30 secondes et 16 Mio.
+
+Limites connues :
+
+- Si le système définit un mandataire HTTP (`HTTP_PROXY`, `HTTPS_PROXY`), c'est lui qui résout les noms : le contrôle de résolution ne s'applique alors pas. Le mandataire est respecté, car le contourner ferait fuiter l'adresse IP de la machine que l'utilisateur a voulu masquer.
+- TLS repose sur la pile par défaut de `reqwest` (celle du système), comme le faisait `blitz-net`, et non sur `rustls` comme IMAP.
+- Les redirections et la résolution ne sont pas testées contre un vrai serveur distant. Les tests portent sur les fonctions de décision, sur le refus de `localhost` par la résolution, et sur un serveur local qui ne doit recevoir aucune connexion.
+
+
 ### Liens
 
 Un clic sur un lien n'ouvre rien. `LinkInterceptor` transmet l'adresse réelle à l'interface, qui l'affiche dans une boîte de dialogue. Le bouton par défaut est « Annuler ». Seul « Ouvrir dans le navigateur » appelle le navigateur du système, et seulement pour `http`, `https` et `mailto`.
+
+La boîte de dialogue montre d'abord le **domaine réel, seul**, en grand, puis l'adresse complète. Trois avertissements peuvent s'ajouter (`kaap_desktop::link::inspect`) :
+
+- le texte du lien se lit comme une adresse d'un autre domaine ;
+- l'adresse contient un identifiant avant « @ » (`https://banque.example@autre.example/`) ;
+- le domaine est en punycode (`xn--`), donc peut imiter un autre nom.
+
+Blitz ne transmet que l'adresse du lien cliqué, pas son texte. `kaap-render` liste donc les liens du message préparé avec leur texte (`EmbeddedMail::links`), et l'état compare l'adresse cliquée à cette liste. Si plusieurs liens du message mènent à la même adresse, tous leurs textes sont examinés, et un seul texte trompeur suffit à avertir.
+
+Limites connues : sans la liste des suffixes publics, deux domaines sont tenus pour le même site quand l'un est un sous-domaine de l'autre (`news.example.org` et `example.org`). Un mot qui ressemble à un domaine sans en être un (`Node.js`) peut déclencher l'avertissement, sauf pour les extensions de fichier courantes. Un avertissement à tort a été préféré à un avertissement manquant.
+
+### Pièces jointes
+
+Une partie du message est retirée de la liste des pièces jointes seulement si c'est une image que le corps HTML affiche réellement : son adresse `cid:` doit survivre à l'assainissement dans un `src` d'image ou un style en ligne. Un `Content-ID` seul ne prouve rien, plusieurs services en posent sur des pièces jointes ordinaires. Un PDF référencé par `cid:` reste listé, comme une image référencée par un simple lien.
 
 ### Lancement de la fenêtre
 
@@ -97,12 +128,14 @@ Aucune n'est proposée dans cette version. L'adaptateur IMAP sait appliquer une 
 ## Conséquences
 
 - **Positives** :
+  - Même après « Afficher les images », un mail n'atteint ni la machine ni le réseau local.
   - Un mail ne peut déclencher aucune requête avant le clic du lecteur : un test l'établit en enregistrant toutes les demandes du document, et un autre vérifie le verrou.
   - `kaap-ui` reste testable sans services, et l'état se teste sans fenêtre avec une vraie base chiffrée dans un dossier temporaire.
 - **Négatives ou risques** :
   - Les mails qui dépendent de feuilles de style s'affichent plus simplement.
   - Le lancement maison devra suivre les évolutions de `dioxus-native`.
   - Une image distante bloquée laisse un espace vide, sans texte de remplacement.
+  - Les images servies depuis le réseau local (messagerie interne d'entreprise) ne s'affichent pas. Aucun réglage ne lève ce refus dans cette version.
 - **Suivi** :
   - Implémenter `OutboxStore` en SQLite pour proposer « lu », « favori », « archiver » et « supprimer ».
   - Indexer le corps des messages téléchargés.

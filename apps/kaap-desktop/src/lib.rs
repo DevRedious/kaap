@@ -8,10 +8,10 @@
 //! navigation gates.
 //!
 //! Allowed dependencies:
-//! `anyhow`, `blitz-dom`, `blitz-html`, `blitz-net`, `blitz-shell`,
+//! `anyhow`, `blitz-dom`, `blitz-html`, `blitz-shell`,
 //! `blitz-traits`, `chrono`, `dioxus`, `dioxus-native`, `kaap-core`,
 //! `kaap-domain`, `kaap-provider`, `kaap-provider-imap`, `kaap-render`,
-//! `kaap-secrets`, `kaap-store`, `kaap-ui`, `tokio`, `tracing`,
+//! `kaap-secrets`, `kaap-store`, `kaap-ui`, `reqwest`, `tokio`, `tracing`,
 //! `tracing-subscriber`, `webbrowser`.
 //!
 //! Forbidden imports:
@@ -21,6 +21,7 @@
 pub mod app;
 pub mod backend;
 pub mod format;
+pub mod link;
 pub mod net;
 pub mod shell;
 pub mod state;

@@ -3,9 +3,9 @@
 use dioxus::prelude::*;
 
 use super::{
-    AppView, EmptyReason, FocusTarget, FolderView, InboxAction, InboxLabels, InboxView, ListFilter,
-    ListState, ListView, MessageHeaderView, MessageView, Notice, ReadingView, RemoteContent,
-    SyncView,
+    AppView, EmptyReason, FocusTarget, FolderView, InboxAction, InboxLabels, InboxView,
+    LinkPromptView, LinkWarning, ListFilter, ListState, ListView, MessageHeaderView, MessageView,
+    Notice, ReadingView, RemoteContent, SyncView,
 };
 use crate::components::{
     Avatar, AvatarTone, Badge, BadgeTone, Banner, BannerTone, Button, ButtonVariant, Callout,
@@ -114,8 +114,8 @@ pub fn InboxScreen(
                 onaction,
             }
             ReadingPane { reading: view.reading.clone(), labels, onaction }
-            if let Some(url) = view.link_prompt.clone() {
-                LinkPrompt { url, labels, onaction }
+            if let Some(prompt) = view.link_prompt.clone() {
+                LinkPrompt { prompt, labels, onaction }
             }
         }
     }
@@ -608,7 +608,23 @@ fn OpenMessage(
 }
 
 #[component]
-fn LinkPrompt(url: String, labels: InboxLabels, onaction: EventHandler<InboxAction>) -> Element {
+fn LinkPrompt(
+    prompt: LinkPromptView,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    let url = prompt.url;
+    let warnings: Vec<String> = prompt
+        .warnings
+        .into_iter()
+        .map(|warning| match warning {
+            LinkWarning::TextShowsOtherDomain { shown } => {
+                format!("{} {shown}", labels.link_warn_text)
+            }
+            LinkWarning::Credentials => labels.link_warn_credentials.to_string(),
+            LinkWarning::Punycode => labels.link_warn_punycode.to_string(),
+        })
+        .collect();
     rsx! {
         div { class: "k-overlay",
             div { class: "k-overlay__backdrop" }
@@ -618,7 +634,33 @@ fn LinkPrompt(url: String, labels: InboxLabels, onaction: EventHandler<InboxActi
                 aria_label: "{labels.link_title}",
                 h2 { class: "k-dialog__title", "{labels.link_title}" }
                 p { class: "k-dialog__text", "{labels.link_text}" }
-                div { class: "k-dialog__url", "{url}" }
+                if !prompt.host.is_empty() {
+                    div { class: "k-dialog__host",
+                        span { class: "k-dialog__label", "{labels.link_host}" }
+                        span { class: "k-dialog__domain", "{prompt.host}" }
+                    }
+                }
+                if !warnings.is_empty() {
+                    // One block for every warning: three separate banners
+                    // would not fit in the smallest window.
+                    div { class: "k-banner k-banner--warning", role: "alert",
+                        div { class: "k-banner__title",
+                            Icon {
+                                name: IconName::WarningFill,
+                                color: Token::StatusWarning,
+                                size: 20,
+                            }
+                            span { "{labels.link_warning}" }
+                        }
+                        for text in warnings {
+                            div { key: "{text}", class: "k-banner__text", "{text}" }
+                        }
+                    }
+                }
+                div { class: "k-dialog__host",
+                    span { class: "k-dialog__label", "{labels.link_address}" }
+                    div { class: "k-dialog__url", "{url}" }
+                }
                 div { class: "k-dialog__actions",
                     for token in [url.clone()] {
                         button {

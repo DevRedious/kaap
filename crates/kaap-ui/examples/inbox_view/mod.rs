@@ -12,8 +12,8 @@ use kaap_render::prepare_eml_embedded;
 use kaap_ui::icons::IconName;
 use kaap_ui::inbox::{
     AccountView, AttachmentView, EmptyReason, FocusRequest, FocusTarget, FolderView, InboxView,
-    ListFilter, ListState, ListView, MailBody, MessageHeaderView, MessageRowView, MessageView,
-    PageView, ReadingView, RemoteContent, SyncView,
+    LinkPromptView, LinkWarning, ListFilter, ListState, ListView, MailBody, MessageHeaderView,
+    MessageRowView, MessageView, PageView, ReadingView, RemoteContent, SyncView,
 };
 
 /// Address of the remote image referenced by [`HTML_MAIL`].
@@ -21,6 +21,17 @@ pub const REMOTE_IMAGE: &str = "https://tracker.example.org/logo.png";
 
 /// Address of the link written in [`HTML_MAIL`].
 pub const MAIL_LINK: &str = "https://example.org/mockups/v2?ref=mail";
+
+/// Confirmation of [`MAIL_LINK`], whose text in [`HTML_MAIL`] shows another domain.
+#[must_use]
+pub fn link_prompt() -> LinkPromptView {
+    LinkPromptView {
+        warnings: vec![LinkWarning::TextShowsOtherDomain {
+            shown: "bank.example.net".to_string(),
+        }],
+        ..LinkPromptView::new("example.org", MAIL_LINK)
+    }
+}
 
 /// Test message with a formatted body, a remote image, a remote CSS image and a link.
 pub const HTML_MAIL: &str = concat!(
@@ -42,7 +53,7 @@ pub const HTML_MAIL: &str = concat!(
     "<p style=\"background:url('https://tracker.example.org/open.gif')\">",
     "Here is the <b>new version</b> of the mockups.</p>",
     "<p>The link shown is not the link opened: ",
-    "<a href=\"https://example.org/mockups/v2?ref=mail\">https://bank.example.org/login</a></p>",
+    "<a href=\"https://example.org/mockups/v2?ref=mail\">https://bank.example.net/login</a></p>",
     "<p>Camille</p>",
     "</body></html>\r\n",
     "--alt--\r\n"

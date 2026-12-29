@@ -104,7 +104,7 @@ fn screens() -> Vec<(&'static str, AppView)> {
     collapsed.sidebar_collapsed = true;
 
     let mut link = inbox_view::sample_inbox();
-    link.link_prompt = Some(inbox_view::MAIL_LINK.to_string());
+    link.link_prompt = Some(inbox_view::link_prompt());
 
     let mut plain = inbox_view::sample_inbox();
     plain.reading = inbox_view::html_reading(false, true);

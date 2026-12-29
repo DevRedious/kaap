@@ -320,7 +320,7 @@ pub fn html_mail(subject: &str) -> String {
          Content-Type: text/html; charset=utf-8\r\n\r\n\
          <html><body><p>Hello Morgan</p>\
          <img src=\"https://tracker.example.org/open.gif\" alt=\"\">\
-         <a href=\"https://example.org/real-target\">https://bank.example.org</a>\
+         <a href=\"https://example.org/real-target\">https://bank.example.net</a>\
          </body></html>\r\n"
     )
 }

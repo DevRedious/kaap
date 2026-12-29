@@ -9,7 +9,6 @@ publish.workspace = true
 anyhow = { workspace = true }
 blitz-dom = { workspace = true }
 blitz-html = { workspace = true }
-blitz-net = { workspace = true }
 blitz-shell = { workspace = true }
 blitz-traits = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
@@ -23,6 +22,7 @@ kaap-render = { workspace = true }
 kaap-secrets = { workspace = true }
 kaap-store = { workspace = true }
 kaap-ui = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

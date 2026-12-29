@@ -54,10 +54,47 @@ pub struct InboxView {
     pub reading: ReadingView,
     /// State of the last synchronization.
     pub sync: SyncView,
-    /// Real address of a link the reader clicked, awaiting confirmation.
-    pub link_prompt: Option<String>,
+    /// Link the reader clicked, awaiting confirmation.
+    pub link_prompt: Option<LinkPromptView>,
     /// Element that must take keyboard focus.
     pub focus: FocusRequest,
+}
+
+/// Confirmation shown before a clicked link opens.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinkPromptView {
+    /// Domain the link really leads to, alone. Empty when the address has none.
+    pub host: String,
+    /// Full real address.
+    pub url: String,
+    /// Reasons to look twice before opening.
+    pub warnings: Vec<LinkWarning>,
+}
+
+impl LinkPromptView {
+    /// Confirmation for `url` leading to `host`, without any warning.
+    #[must_use]
+    pub fn new(host: &str, url: &str) -> Self {
+        Self {
+            host: host.to_string(),
+            url: url.to_string(),
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Reason to look twice at a link before opening it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkWarning {
+    /// The text of the link reads like an address of another domain.
+    TextShowsOtherDomain {
+        /// Domain the text shows.
+        shown: String,
+    },
+    /// The address carries an identifier before `@`, which can pass for the domain.
+    Credentials,
+    /// The domain is written in punycode and may imitate another name.
+    Punycode,
 }
 
 /// Account summary shown in the sidebar.

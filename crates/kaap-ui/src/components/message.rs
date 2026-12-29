@@ -23,14 +23,16 @@ pub fn ellipsize(text: &str, max_chars: usize) -> String {
     format!("{}\u{2026}", kept.trim_end())
 }
 
-/// Row of the message list, 79 pixels high.
+/// Row of the message list, 79 pixels high. Without a preview the third line is
+/// not kept empty: the row is 59 pixels high.
 #[component]
 pub fn MessageRow(
     /// Sender display name or address.
     sender: String,
     /// Message subject.
     subject: String,
-    /// First words of the body.
+    /// First words of the body. Empty when the store holds none.
+    #[props(default)]
     preview: String,
     /// Time or date, already formatted.
     time: String,
@@ -72,6 +74,7 @@ pub fn MessageRow(
         "k-message k-focusable",
         flag(unread, "is-unread"),
         flag(selected, "is-selected"),
+        flag(preview.trim().is_empty(), "k-message--short"),
         forced.class(),
     ]);
     let subject = ellipsize(&subject, max_chars.saturating_sub(8));
@@ -121,7 +124,9 @@ pub fn MessageRow(
                     span { class: "k-message__time", "{time}" }
                 }
                 span { class: "k-message__subject", "{subject}" }
-                span { class: "k-message__preview", "{preview}" }
+                if !preview.is_empty() {
+                    span { class: "k-message__preview", "{preview}" }
+                }
             }
         }
     }

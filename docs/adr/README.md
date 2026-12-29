@@ -19,6 +19,7 @@ Conformément aux règles du projet, toute décision structurante d'architecture
 | [0011](0011-imap-adapter-and-dev-cli.md) | Adaptateur IMAP (`kaap-provider-imap`) et CLI développeur (`kaap-cli`) | Accepté | 2026-12-21 |
 | [0012](0012-account-security-model.md) | Modèle de sécurité des comptes et des accès (client et futur service) | Accepté | 2026-12-21 |
 | [0013](0013-offline-recovery-key-file.md) | Code de récupération hors ligne et format du fichier `recovery.key` | Accepté | 2026-12-28 |
+| [0014](0014-ui-components-theme-and-blitz-limits.md) | Composants d'interface, jetons de thème et limites de Blitz | Accepté | 2026-12-29 |
 
 ## Modèle MADR court
 

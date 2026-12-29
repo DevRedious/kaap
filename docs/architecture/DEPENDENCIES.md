@@ -25,7 +25,7 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 |---|---|---|---|---|
 | `mail-parser` | `1.0.6` | `Apache-2.0 OR MIT` | Parsing RFC 5322 et MIME (`text/html`, `cid:`) | Rapide, décodage paresseux, stable `1.x` |
 | `ammonia` | `4.2.7` | `MIT OR Apache-2.0` | Assainissement HTML et `style="..."` | Liste blanche stricte basée sur `html5ever`, supporte `filter_style_properties` |
-| `base64` | `0.22.1` | `MIT OR Apache-2.0` | Encodage des pièces `cid:` en `data:` URI | Standard Rust éprouvé |
+| `base64` | `0.23.1` | `MIT OR Apache-2.0` | Encodage des pièces `cid:` en `data:` URI (`kaap-render`) et des polices embarquées (`kaap-ui`) | Standard Rust éprouvé |
 | `data-url` | `0.3.2` | `MIT OR Apache-2.0` | Décodage des `data:` URI dans `LocalOnlyNetProvider` | Déjà aligné sur Servo/`blitz-traits` |
 | `rusqlite` (`bundled-sqlcipher-vendored-openssl`) | `0.44.0` | `MIT` (SQLCipher BSD-style) | Persistance locale SQLite, FTS5 et chiffrement | Chiffrement complet incluant l'index FTS5 (ADR-0004) |
 | `keyring` | `4.2.0` | `MIT OR Apache-2.0` | Stockage des secrets dans le trousseau OS | Support multiplateforme Secret Service, Keychain, Credential Manager (ADR-0006) |
@@ -52,6 +52,22 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | `chrono` | `0.4.46` | `MIT OR Apache-2.0` | Horodatages `INTERNALDATE` / RFC 2822 | Requis par `async-imap 0.12.0` et formatage dates CLI |
 | `clap` (`derive`) | `4.6.10` | `MIT OR Apache-2.0` | Parsing des sous-commandes de `kaap-cli` | Interface CLI typée pour `account add`, `sync`, `list` |
 | `rpassword` | `8.0.0` | `Apache-2.0` | Lecture masquée du mot de passe IMAP | Évite les mots de passe en arguments CLI ou variables d'environnement |
+
+## Outils de développement de `kaap-ui`
+
+Ces crates ne servent qu'aux exemples et aux tests de `kaap-ui` (galerie de composants rendue sans fenêtre). Elles étaient déjà dans `Cargo.lock`, tirées par `dioxus-native`, et n'entrent dans aucun binaire livré.
+
+| Crate | Version | Licence | Rôle |
+|---|---|---|---|
+| `dioxus-native-dom` | `0.7.10` | `MIT OR Apache-2.0` | Document Blitz piloté par Dioxus, sans fenêtre |
+| `blitz-paint` | `0.2.1` | `MIT OR Apache-2.0` | Peinture du document dans une scène |
+| `anyrender` et `anyrender_vello_cpu` | `0.6.2` et `0.8.1` | `MIT OR Apache-2.0` | Rendu de la scène en image sur CPU |
+| `png` | `0.17.16` | `MIT OR Apache-2.0` | Écriture des captures |
+| `keyboard-types` | `0.7.0` | `MIT OR Apache-2.0` | Événements clavier des tests |
+
+## Polices et icônes de l'interface
+
+Les polices `Atkinson Hyperlegible Next` et `Atkinson Hyperlegible Mono` (`assets/brand/fonts/`, licence **SIL OFL 1.1**) sont embarquées dans `kaap-ui`. Les icônes viennent de **Phosphor Icons** (licence **MIT**) : seuls les SVG utilisés sont copiés dans `crates/kaap-ui/assets/icons/`, avec leur licence.
 
 ## Polices embarquées
 

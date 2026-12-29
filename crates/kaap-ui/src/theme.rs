@@ -718,15 +718,22 @@ mod tests {
         }
     }
 
+    /// A Windows checkout may convert the files to CRLF line endings.
+    fn unix_newlines(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
     #[test]
     fn brand_token_files_match_the_typed_palette() {
         assert_eq!(
-            include_str!("../../../assets/brand/colors/kaap-tokens.css"),
+            unix_newlines(include_str!("../../../assets/brand/colors/kaap-tokens.css")),
             brand_tokens_css(),
             "run `cargo run -p kaap-ui --example export_tokens` to regenerate"
         );
         assert_eq!(
-            include_str!("../../../assets/brand/colors/kaap-tokens.json"),
+            unix_newlines(include_str!(
+                "../../../assets/brand/colors/kaap-tokens.json"
+            )),
             brand_tokens_json(),
             "run `cargo run -p kaap-ui --example export_tokens` to regenerate"
         );

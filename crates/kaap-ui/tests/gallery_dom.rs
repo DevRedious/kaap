@@ -75,13 +75,14 @@ fn key_down(key: Key, code: Code, text: Option<&str>) -> UiEvent {
     key_down_with(key, code, text, Modifiers::empty())
 }
 
-/// Control and Meta together: the shortcut modifier on every platform.
+/// Control, Super and Meta together: the shortcut modifier on every platform
+/// (Blitz reads Control, or Super on macOS).
 fn shortcut(letter: &str, code: Code) -> UiEvent {
     key_down_with(
         Key::Character(letter.to_string()),
         code,
         None,
-        Modifiers::CONTROL | Modifiers::META,
+        Modifiers::CONTROL | Modifiers::SUPER | Modifiers::META,
     )
 }
 

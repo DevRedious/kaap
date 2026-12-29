@@ -19,7 +19,9 @@ const SECRET_DOT_ADVANCE: usize = 10;
 /// cancels these two shortcuts. Pasting stays possible.
 fn copies_or_cuts(event: &KeyboardEvent) -> bool {
     let modifiers = event.modifiers();
-    let command = modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META);
+    // Blitz uses Control, or Super on macOS. Meta is covered as well, since some
+    // platforms report the Command key that way.
+    let command = modifiers.intersects(Modifiers::CONTROL | Modifiers::SUPER | Modifiers::META);
     command
         && matches!(
             event.key(),

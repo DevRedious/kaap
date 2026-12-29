@@ -276,6 +276,37 @@ pub trait SearchIndex: Send + Sync {
     ) -> CoreFuture<'a, Vec<MessageId>>;
 }
 
+/// Narrows a folder listing to the messages a reader asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum MessageFilter {
+    /// Every message of the folder.
+    #[default]
+    All,
+    /// Messages not read yet.
+    Unread,
+    /// Messages carrying at least one attachment.
+    WithAttachments,
+}
+
+/// Port for filtered, paginated reads of locally stored messages.
+pub trait MessageQuery: Send + Sync {
+    /// Lists a page of `folder_id` matching `filter`, newest first.
+    fn list_folder_messages(
+        &self,
+        folder_id: FolderId,
+        filter: MessageFilter,
+        limit: u32,
+        offset: u32,
+    ) -> CoreFuture<'_, Vec<MessageSummary>>;
+
+    /// Counts the messages of `folder_id` matching `filter`.
+    fn count_folder_messages(
+        &self,
+        folder_id: FolderId,
+        filter: MessageFilter,
+    ) -> CoreFuture<'_, u32>;
+}
+
 /// Port providing current UTC timestamps for deterministic time-dependent logic.
 pub trait Clock: Send + Sync {
     /// Returns the current Unix UTC timestamp.

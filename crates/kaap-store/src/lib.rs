@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use directories::ProjectDirs;
-use kaap_core::{CoreError, CoreFuture, ExposeSecret, MailStore, SecretStore, SecretString};
+use kaap_core::{
+    CoreError, CoreFuture, ExposeSecret, MailStore, MessageFilter, MessageQuery, SearchIndex,
+    SecretStore, SecretString,
+};
 use kaap_domain::{
     Account, AccountId, Folder, FolderId, FolderRole, MailAddress, MessageFlags, MessageId,
     MessageSummary, ProviderKind, ThreadId, Timestamp,
@@ -186,6 +189,27 @@ const MIGRATIONS: &[Migration] = &[
             );
             CREATE INDEX IF NOT EXISTS idx_messages_account_received
                 ON messages(account_id, received_at DESC);",
+    },
+    Migration {
+        version: 3,
+        sql: "DROP TRIGGER IF EXISTS trg_messages_delete_fts;
+            DROP TABLE IF EXISTS messages_fts;
+            CREATE VIRTUAL TABLE messages_fts USING fts5(
+                message_id UNINDEXED,
+                sender,
+                subject,
+                body_text,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            INSERT INTO messages_fts (rowid, message_id, sender, subject, body_text)
+                SELECT rowid, id, coalesce(from_display_name, '') || ' ' || from_address,
+                       subject, preview
+                FROM messages;
+            CREATE TRIGGER trg_messages_delete_fts
+            AFTER DELETE ON messages
+            BEGIN
+                DELETE FROM messages_fts WHERE rowid = OLD.rowid;
+            END;",
     },
 ];
 
@@ -489,6 +513,14 @@ fn upsert_message_summary_tx(
             i64::from(summary.flags.draft),
             i64::from(summary.has_attachments),
         ],
+    )
+    .map_err(storage_err)?;
+
+    tx.execute(
+        "INSERT OR REPLACE INTO messages_fts (rowid, message_id, sender, subject, body_text)
+         SELECT rowid, id, coalesce(from_display_name, '') || ' ' || from_address, subject, preview
+         FROM messages WHERE id = ?1",
+        [&msg_id],
     )
     .map_err(storage_err)?;
 
@@ -1107,6 +1139,123 @@ impl MailStore for SqliteStore {
     }
 }
 
+const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, thread_id, from_address, \
+     from_display_name, subject, preview, received_at, flag_seen, flag_flagged, flag_answered, \
+     flag_draft, has_attachments";
+
+const fn filter_clause(filter: MessageFilter) -> &'static str {
+    match filter {
+        MessageFilter::All => "",
+        MessageFilter::Unread => " AND flag_seen = 0",
+        MessageFilter::WithAttachments => " AND has_attachments = 1",
+    }
+}
+
+/// Turns free text typed by a reader into a safe `FTS5` prefix query.
+///
+/// Every run of letters or digits becomes a quoted prefix term, so `FTS5`
+/// operators and punctuation typed by the reader are never interpreted.
+fn fts_prefix_query(input: &str) -> Option<String> {
+    let terms: Vec<String> = input
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(|term| format!("\"{term}\"*"))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+impl MessageQuery for SqliteStore {
+    fn list_folder_messages(
+        &self,
+        folder_id: FolderId,
+        filter: MessageFilter,
+        limit: u32,
+        offset: u32,
+    ) -> CoreFuture<'_, Vec<MessageSummary>> {
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                let sql = format!(
+                    "SELECT {SUMMARY_COLUMNS} FROM messages WHERE folder_id = ?1{} \
+                     ORDER BY received_at DESC, id DESC LIMIT ?2 OFFSET ?3",
+                    filter_clause(filter)
+                );
+                let mut stmt = conn.prepare_cached(&sql).map_err(storage_err)?;
+                let mut rows = stmt
+                    .query(params![
+                        folder_id.to_string(),
+                        i64::from(limit),
+                        i64::from(offset)
+                    ])
+                    .map_err(storage_err)?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().map_err(storage_err)? {
+                    out.push(decode_message_row(conn, row)?);
+                }
+                Ok(out)
+            })
+            .await
+        })
+    }
+
+    fn count_folder_messages(
+        &self,
+        folder_id: FolderId,
+        filter: MessageFilter,
+    ) -> CoreFuture<'_, u32> {
+        Box::pin(async move {
+            self.run_blocking(move |conn| {
+                let sql = format!(
+                    "SELECT count(*) FROM messages WHERE folder_id = ?1{}",
+                    filter_clause(filter)
+                );
+                let count: i64 = conn
+                    .prepare_cached(&sql)
+                    .map_err(storage_err)?
+                    .query_row([folder_id.to_string()], |row| row.get(0))
+                    .map_err(storage_err)?;
+                Ok(u32::try_from(count).unwrap_or(u32::MAX))
+            })
+            .await
+        })
+    }
+}
+
+impl SearchIndex for SqliteStore {
+    fn search<'a>(
+        &'a self,
+        account_id: AccountId,
+        query: &'a str,
+        limit: u32,
+    ) -> CoreFuture<'a, Vec<MessageId>> {
+        let fts_query = fts_prefix_query(query);
+        Box::pin(async move {
+            let Some(fts_query) = fts_query else {
+                return Ok(Vec::new());
+            };
+            self.run_blocking(move |conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT m.id FROM messages_fts
+                         JOIN messages m ON m.rowid = messages_fts.rowid
+                         WHERE messages_fts MATCH ?1 AND m.account_id = ?2
+                         ORDER BY m.received_at DESC, m.id DESC LIMIT ?3",
+                    )
+                    .map_err(storage_err)?;
+                let mut rows = stmt
+                    .query(params![fts_query, account_id.to_string(), i64::from(limit)])
+                    .map_err(storage_err)?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().map_err(storage_err)? {
+                    let id: String = row.get(0).map_err(storage_err)?;
+                    out.push(MessageId::from_uuid(parse_uuid(&id)?));
+                }
+                Ok(out)
+            })
+            .await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1299,16 +1448,17 @@ mod tests {
             has_attachments: false,
         };
         store.upsert_message_summary(&summary).await?;
-        store
+        let indexed = store
             .run_blocking(move |conn| {
-                conn.execute(
-                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
-                    params![msg_id.to_string(), "Trigger subject", "Searchable body"],
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
                 )
-                .map_err(storage_err)?;
-                Ok(())
+                .map_err(storage_err)
             })
             .await?;
+        assert_eq!(indexed, 1);
 
         let delta = SyncDelta {
             next_cursor: SyncCursor {
@@ -1378,16 +1528,17 @@ mod tests {
             has_attachments: false,
         };
         store.upsert_message_summary(&summary).await?;
-        store
+        let indexed = store
             .run_blocking(move |conn| {
-                conn.execute(
-                    "INSERT INTO messages_fts (message_id, subject, body_text) VALUES (?1, ?2, ?3)",
-                    params![msg_id.to_string(), "Cascade", "Cascade body"],
+                conn.query_row(
+                    "SELECT count(*) FROM messages_fts WHERE message_id = ?1",
+                    [msg_id.to_string()],
+                    |row| row.get::<_, i64>(0),
                 )
-                .map_err(storage_err)?;
-                Ok(())
+                .map_err(storage_err)
             })
             .await?;
+        assert_eq!(indexed, 1);
 
         let delta = SyncDelta {
             next_cursor: SyncCursor {
@@ -1438,7 +1589,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 2);
+            assert_eq!(version, 3);
         }
 
         // Re-opening at the latest version is idempotent and preserves user_version.
@@ -1450,7 +1601,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 2);
+            assert_eq!(version, 3);
 
             store
                 .run_blocking(|conn| {
@@ -1465,7 +1616,7 @@ mod tests {
             err,
             Err(StoreError::UnsupportedSchemaVersion {
                 current: 999,
-                max_supported: 2
+                max_supported: 3
             })
         ));
 
@@ -1745,6 +1896,216 @@ mod tests {
         if let Some(dir) = db_path.parent() {
             let _ = std::fs::remove_dir_all(dir);
         }
+        Ok(())
+    }
+    async fn seeded_store(
+        tag: &str,
+    ) -> Result<(SqliteStore, PathBuf, AccountId, FolderId), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-{tag}-{nonce}.db"));
+        let store = SqliteStore::open_encrypted(&db_path, &test_secret())?;
+        let account_id = AccountId::new();
+        let account = Account::new(
+            account_id,
+            "Reader",
+            MailAddress::parse("reader@example.org", None)?,
+            ProviderKind::Imap,
+        )?;
+        store.upsert_account(&account).await?;
+        let folder_id = FolderId::new();
+        let folder = Folder::new(folder_id, account_id, "INBOX", FolderRole::Inbox, 0, 0)?;
+        store
+            .upsert_folders(account_id, std::slice::from_ref(&folder))
+            .await?;
+        Ok((store, db_path, account_id, folder_id))
+    }
+
+    fn summary_for(
+        account_id: AccountId,
+        folder_id: FolderId,
+        index: i64,
+        sender: &str,
+        subject: &str,
+    ) -> Result<MessageSummary, Box<dyn std::error::Error>> {
+        Ok(MessageSummary {
+            id: MessageId::new(),
+            account_id,
+            folder_id,
+            thread_id: None,
+            from: MailAddress::parse(
+                &format!("{}@example.org", sender.to_lowercase()),
+                Some(sender.to_string()),
+            )?,
+            to: vec![MailAddress::parse("reader@example.org", None)?],
+            cc: Vec::new(),
+            subject: subject.to_string(),
+            preview: String::new(),
+            received_at: Timestamp::from_unix_millis(1_700_000_000_000 + index)?,
+            flags: MessageFlags {
+                seen: index % 2 == 0,
+                ..MessageFlags::default()
+            },
+            has_attachments: index % 3 == 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn message_query_filters_counts_and_paginates() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (store, db_path, account_id, folder_id) = seeded_store("query").await?;
+        for index in 0..12 {
+            let summary = summary_for(
+                account_id,
+                folder_id,
+                index,
+                "Sender",
+                &format!("Topic {index}"),
+            )?;
+            store.upsert_message_summary(&summary).await?;
+        }
+
+        assert_eq!(
+            store
+                .count_folder_messages(folder_id, MessageFilter::All)
+                .await?,
+            12
+        );
+        assert_eq!(
+            store
+                .count_folder_messages(folder_id, MessageFilter::Unread)
+                .await?,
+            6
+        );
+        assert_eq!(
+            store
+                .count_folder_messages(folder_id, MessageFilter::WithAttachments)
+                .await?,
+            4
+        );
+
+        let first = store
+            .list_folder_messages(folder_id, MessageFilter::All, 5, 0)
+            .await?;
+        let subjects: Vec<&str> = first.iter().map(|m| m.subject.as_str()).collect();
+        assert_eq!(
+            subjects,
+            ["Topic 11", "Topic 10", "Topic 9", "Topic 8", "Topic 7"]
+        );
+        let last = store
+            .list_folder_messages(folder_id, MessageFilter::All, 5, 10)
+            .await?;
+        assert_eq!(last.len(), 2);
+
+        let unread = store
+            .list_folder_messages(folder_id, MessageFilter::Unread, 50, 0)
+            .await?;
+        assert_eq!(unread.len(), 6);
+        assert!(unread.iter().all(|m| !m.flags.seen));
+        let attached = store
+            .list_folder_messages(folder_id, MessageFilter::WithAttachments, 50, 0)
+            .await?;
+        assert!(attached.iter().all(|m| m.has_attachments));
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_index_matches_sender_and_subject_prefixes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, db_path, account_id, folder_id) = seeded_store("search").await?;
+        let invoice = summary_for(account_id, folder_id, 1, "Camille", "Facture de décembre")?;
+        let build = summary_for(account_id, folder_id, 2, "Forge", "Build report")?;
+        store.upsert_message_summary(&invoice).await?;
+        store.upsert_message_summary(&build).await?;
+
+        assert_eq!(
+            store.search(account_id, "fact", 10).await?,
+            vec![invoice.id]
+        );
+        assert_eq!(
+            store.search(account_id, "DECEMBRE", 10).await?,
+            vec![invoice.id]
+        );
+        assert_eq!(store.search(account_id, "forge", 10).await?, vec![build.id]);
+        assert_eq!(
+            store.search(account_id, "camille facture", 10).await?,
+            vec![invoice.id]
+        );
+        assert!(
+            store
+                .search(account_id, "camille build", 10)
+                .await?
+                .is_empty()
+        );
+        assert!(store.search(account_id, "   ", 10).await?.is_empty());
+        assert!(
+            store
+                .search(account_id, "\" OR NEAR( * -", 10)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            store.search(account_id, "build AND report", 10).await?,
+            Vec::<MessageId>::new()
+        );
+        assert!(store.search(AccountId::new(), "fact", 10).await?.is_empty());
+
+        // An updated subject replaces the indexed one instead of adding a row.
+        let mut renamed = invoice.clone();
+        renamed.subject = "Devis".to_string();
+        store.upsert_message_summary(&renamed).await?;
+        assert!(store.search(account_id, "facture", 10).await?.is_empty());
+        assert_eq!(
+            store.search(account_id, "devis", 10).await?,
+            vec![invoice.id]
+        );
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_migration_indexes_messages_stored_before_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-backfill-{nonce}.db"));
+        let key = test_secret();
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let summary = summary_for(account_id, folder_id, 1, "Camille", "Planning")?;
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let account = Account::new(
+                account_id,
+                "Reader",
+                MailAddress::parse("reader@example.org", None)?,
+                ProviderKind::Imap,
+            )?;
+            store.upsert_account(&account).await?;
+            let folder = Folder::new(folder_id, account_id, "INBOX", FolderRole::Inbox, 0, 0)?;
+            store
+                .upsert_folders(account_id, std::slice::from_ref(&folder))
+                .await?;
+            store.upsert_message_summary(&summary).await?;
+            // Put the database back in the state a version 2 profile was left in.
+            store
+                .run_blocking(|conn| {
+                    conn.execute("DELETE FROM messages_fts", [])
+                        .map_err(storage_err)?;
+                    conn.pragma_update(None, "user_version", 2_u32)
+                        .map_err(storage_err)
+                })
+                .await?;
+        }
+
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+        assert_eq!(
+            store.search(account_id, "planning", 10).await?,
+            vec![summary.id]
+        );
+
+        let _ = std::fs::remove_file(&db_path);
         Ok(())
     }
 }

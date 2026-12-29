@@ -221,6 +221,163 @@ pub fn prepare_eml(raw_eml: &[u8], allow_remote: bool) -> Result<PreparedMail, R
     })
 }
 
+/// Attachment listed by a prepared message (name and decoded size only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    /// File name declared by the sender, or a neutral fallback.
+    pub file_name: String,
+    /// Decoded size in bytes.
+    pub size_bytes: u64,
+}
+
+/// Result of preparing a raw MIME email for display inside an application document.
+///
+/// Unlike [`PreparedMail`], the HTML is a fragment meant to be inserted in a
+/// document that also holds application chrome. It therefore carries no
+/// `<style>` block, no `class` and no `id`: an email must not be able to
+/// restyle or imitate the interface around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedMail {
+    /// Sanitized HTML fragment (inline styles only).
+    pub html: String,
+    /// Whether the original message provided a `text/html` body part.
+    pub had_html_body: bool,
+    /// Plain-text version of the body.
+    pub plain_text: String,
+    /// Number of remote resources (images, CSS URLs) referenced by the body.
+    pub remote_resources: usize,
+    /// Non-inline attachments.
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+/// Prepares a raw RFC 5322 email as a fragment for an application document.
+///
+/// With `allow_remote == false` the fragment references no remote resource at
+/// all: remote `src` attributes are dropped and remote CSS URLs are removed.
+/// Links (`href`) are kept, since following one is an explicit user action.
+///
+/// # Errors
+/// Returns [`RenderError::InvalidMimeMessage`] if `raw_eml` cannot be parsed.
+pub fn prepare_eml_embedded(
+    raw_eml: &[u8],
+    allow_remote: bool,
+) -> Result<EmbeddedMail, RenderError> {
+    let message = MessageParser::default()
+        .parse(raw_eml)
+        .ok_or(RenderError::InvalidMimeMessage)?;
+
+    let had_html_body = message
+        .html_body()
+        .any(|part| matches!(part.kind(), PartKind::Html));
+    let plain_text = message
+        .body_text(0)
+        .map_or_default(std::borrow::Cow::into_owned);
+
+    let (html, remote_resources) = if had_html_body {
+        let cid_map = build_cid_map(&message);
+        let mut combined = String::new();
+        for part in message.html_body() {
+            if matches!(part.kind(), PartKind::Html)
+                && let Some(text) = part.text()
+            {
+                combined.push_str(&text);
+            }
+        }
+        let resolved = replace_cid_uris(&combined, &cid_map);
+        let (fragment, remote) = sanitize_html_fragment(&resolved, allow_remote);
+        (normalize_for_blitz(&fragment), remote)
+    } else {
+        (String::new(), 0)
+    };
+
+    let attachments = message
+        .attachments()
+        .filter(|part| part.content_id().is_none() || !had_html_body)
+        .map(|part| AttachmentInfo {
+            file_name: part
+                .attachment_name()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("attachment")
+                .to_string(),
+            size_bytes: u64::try_from(part.decoded().len()).unwrap_or(u64::MAX),
+        })
+        .collect();
+
+    Ok(EmbeddedMail {
+        html,
+        had_html_body,
+        plain_text,
+        remote_resources,
+        attachments,
+    })
+}
+
+/// Sanitizes HTML into a fragment without `<style>` blocks, `class` or `id`,
+/// and returns it with the number of remote resources it referenced.
+///
+/// Remote resources are counted whether or not they are allowed, so the caller
+/// can tell the reader that something was blocked.
+#[must_use]
+pub fn sanitize_html_fragment(input: &str, allow_remote: bool) -> (String, usize) {
+    let (without_styles, _dropped_styles) = extract_style_blocks(input);
+    let remote = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&remote);
+    let url_schemes: HashSet<&str> = ["http", "https", "mailto", "data"].into_iter().collect();
+
+    let cleaned = AmmoniaBuilder::empty()
+        .tags(allowed_html_tags())
+        .tag_attributes(allowed_tag_attributes())
+        .generic_attributes(HashSet::from(["style", "dir", "lang"]))
+        .filter_style_properties(allowed_style_properties())
+        .url_schemes(url_schemes)
+        .link_rel(Some("noopener noreferrer"))
+        .attribute_filter(
+            move |element, attribute, value| match (element, attribute) {
+                ("img", "src") => {
+                    if is_data_image_url(value) {
+                        Some(value.into())
+                    } else {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        allow_remote.then(|| value.into())
+                    }
+                }
+                (_, "style") => {
+                    let remote_urls = count_remote_css_urls(value);
+                    if remote_urls == 0 {
+                        Some(value.into())
+                    } else {
+                        counter.fetch_add(remote_urls, Ordering::Relaxed);
+                        Some(sanitize_css_stylesheet(value, allow_remote).into())
+                    }
+                }
+                _ => Some(value.into()),
+            },
+        )
+        .clean(&without_styles)
+        .to_string();
+
+    (cleaned, remote.load(Ordering::Relaxed))
+}
+
+fn is_data_image_url(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("data:image/")
+}
+
+fn count_remote_css_urls(css: &str) -> usize {
+    let lower = css.to_ascii_lowercase();
+    let mut count = 0;
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("url(") {
+        let after = rest[pos + 4..].trim_start_matches([' ', '"', '\'']);
+        if !after.starts_with("data:image/") {
+            count += 1;
+        }
+        rest = &rest[pos + 4..];
+    }
+    count
+}
+
 /// Builds a [`HtmlDocument`] using `HtmlDocument::from_html` (never `from_markup`),
 /// configured with embedded fallback fonts and [`LocalOnlyNetProvider`].
 #[must_use]
@@ -845,6 +1002,85 @@ mod tests {
         assert!(prepared.html.contains("data:image/png;base64,"));
         let (_doc, net) = build_blitz_document(&prepared);
         assert_eq!(net.blocked_count(), 0);
+        Ok(())
+    }
+    const REMOTE_MAIL: &str = concat!(
+        "From: Sender <sender@example.org>\r\n",
+        "To: reader@example.org\r\n",
+        "Subject: Remote content\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<html><head><style>.k-banner{display:none} p{background:url(https://tracker.example.org/s.png)}</style>",
+        "<link rel=\"stylesheet\" href=\"https://tracker.example.org/a.css\"></head>",
+        "<body><p class=\"k-button\" id=\"x\" style=\"color:red;background:url('https://tracker.example.org/bg.png')\">Hello</p>",
+        "<img src=\"https://tracker.example.org/pixel.gif\" alt=\"logo\" width=\"1\" height=\"1\">",
+        "<a href=\"https://example.org/page\">link</a>",
+        "<script src=\"https://tracker.example.org/x.js\"></script></body></html>\r\n"
+    );
+
+    #[test]
+    fn embedded_mail_references_nothing_remote_until_allowed() -> Result<(), RenderError> {
+        let blocked = prepare_eml_embedded(REMOTE_MAIL.as_bytes(), false)?;
+        assert!(blocked.had_html_body);
+        assert_eq!(blocked.remote_resources, 2);
+        assert!(!blocked.html.contains("tracker.example.org"));
+        assert!(blocked.html.contains("https://example.org/page"));
+        assert!(blocked.html.contains("alt=\"logo\""));
+
+        let allowed = prepare_eml_embedded(REMOTE_MAIL.as_bytes(), true)?;
+        assert_eq!(allowed.remote_resources, 2);
+        assert!(
+            allowed
+                .html
+                .contains("https://tracker.example.org/pixel.gif")
+        );
+        assert!(!allowed.html.contains("x.js"));
+        assert!(!allowed.html.contains("a.css"));
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_mail_cannot_restyle_the_application() -> Result<(), RenderError> {
+        let mail = prepare_eml_embedded(REMOTE_MAIL.as_bytes(), true)?;
+        assert!(!mail.html.contains("<style"));
+        assert!(!mail.html.contains("k-banner"));
+        assert!(!mail.html.contains("class="));
+        assert!(!mail.html.contains("id="));
+        assert!(!mail.html.contains("<html"));
+        assert!(mail.html.contains("color:red"));
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_mail_exposes_plain_text_and_attachments() -> Result<(), RenderError> {
+        let raw = concat!(
+            "From: sender@example.org\r\n",
+            "To: reader@example.org\r\n",
+            "Subject: Files\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n",
+            "--b1\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            "Plain <b>body</b>\r\n",
+            "--b1\r\n",
+            "Content-Type: application/pdf; name=\"report.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"report.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\n",
+            "AAAA\r\n",
+            "--b1--\r\n"
+        );
+        let mail = prepare_eml_embedded(raw.as_bytes(), false)?;
+        assert!(!mail.had_html_body);
+        assert!(mail.html.is_empty());
+        assert!(mail.plain_text.contains("Plain <b>body</b>"));
+        assert_eq!(mail.remote_resources, 0);
+        assert_eq!(
+            mail.attachments,
+            vec![AttachmentInfo {
+                file_name: "report.pdf".to_string(),
+                size_bytes: 3,
+            }]
+        );
         Ok(())
     }
 }

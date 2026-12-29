@@ -271,7 +271,7 @@ pub fn prepare_eml_embedded(
         .any(|part| matches!(part.kind(), PartKind::Html));
     let plain_text = message
         .body_text(0)
-        .map_or_default(std::borrow::Cow::into_owned);
+        .map_or_default(|text| text.replace("\r\n", "\n"));
 
     let (html, remote_resources) = if had_html_body {
         let cid_map = build_cid_map(&message);
@@ -1094,8 +1094,9 @@ mod tests {
         );
         let mail = prepare_eml_embedded(raw.as_bytes(), false)?;
         assert!(!mail.had_html_body);
-        assert!(mail.html.is_empty());
+        assert_eq!(mail.html, "");
         assert!(mail.plain_text.contains("Plain <b>body</b>"));
+        assert!(!mail.plain_text.contains('\r'));
         assert_eq!(mail.remote_resources, 0);
         assert_eq!(
             mail.attachments,

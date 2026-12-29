@@ -3542,6 +3542,7 @@ dependencies = [
  "kaap-secrets",
  "kaap-store",
  "kaap-ui",
+ "keyboard-types",
  "tokio",
  "tracing",
  "tracing-subscriber",

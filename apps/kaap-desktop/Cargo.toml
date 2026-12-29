@@ -32,6 +32,7 @@ webbrowser = { workspace = true }
 anyrender = { workspace = true }
 anyrender_vello_cpu = { workspace = true }
 blitz-paint = { workspace = true }
+keyboard-types = { workspace = true }
 
 [lints]
 workspace = true

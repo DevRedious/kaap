@@ -204,9 +204,6 @@ pub fn SearchField(
             if show_placeholder {
                 span { class: "k-search__placeholder", aria_hidden: "true", "{placeholder}" }
             }
-            span { class: "k-search__icon",
-                Icon { name: IconName::MagnifyingGlass, color: Token::TextMuted, size: 18 }
-            }
             if disabled {
                 span {
                     class: "{input_class} k-search__input--static",
@@ -227,6 +224,10 @@ pub fn SearchField(
                     oninput: move |event| oninput.call(event.value()),
                     onkeydown: move |event| onkeydown.call(event),
                 }
+            }
+            // After the field, so it stays visible over the field's own background.
+            span { class: "k-search__icon",
+                Icon { name: IconName::MagnifyingGlass, color: Token::TextMuted, size: 18 }
             }
             if let Some(shortcut) = shortcut {
                 span { class: "k-search__shortcut",

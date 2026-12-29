@@ -60,7 +60,7 @@ impl Harness {
         for index in 0..count {
             let summary = generated_summary(account, inbox, index)?;
             ids.push(summary.id);
-            let raw = if index % 2 == 0 {
+            let raw = if index.is_multiple_of(2) {
                 html_mail(&summary.subject)
             } else {
                 text_mail(&summary.subject)
@@ -143,7 +143,7 @@ async fn fresh_profile_without_account_says_what_to_do() -> TestResult {
     let mut state = AppState::starting();
     assert_eq!(state.view(Harness::now()?), AppView::Starting);
     let jobs = state.finish(&gate, backend.run(Job::Start).await);
-    assert!(jobs.is_empty());
+    assert_eq!(jobs, Vec::<Job>::new());
     let AppView::Unavailable(notice) = state.view(Harness::now()?) else {
         return Err("expected a notice".into());
     };
@@ -306,7 +306,7 @@ async fn filters_and_search_read_the_local_index() -> TestResult {
         .act(InboxAction::SetQuery("nora mock".to_string()))
         .await;
     let rows = harness.rows()?;
-    assert!(!rows.is_empty());
+    assert_eq!(rows.len(), 6);
     assert!(
         rows.iter()
             .all(|row| row.sender == "Nora Petit" && row.subject.starts_with("Mockups"))
@@ -484,24 +484,26 @@ async fn a_link_shows_its_real_address_before_anything_opens() -> TestResult {
     let real = "https://example.org/real-target".to_string();
     harness.state.link_requested(real.clone());
     assert_eq!(harness.inbox()?.link_prompt, Some(real.clone()));
-    assert!(
+    assert_eq!(
         harness
             .opener
             .opened
             .lock()
             .map_err(|e| e.to_string())?
-            .is_empty()
+            .len(),
+        0
     );
 
     harness.act(InboxAction::CancelLink).await;
     assert_eq!(harness.inbox()?.link_prompt, None);
-    assert!(
+    assert_eq!(
         harness
             .opener
             .opened
             .lock()
             .map_err(|e| e.to_string())?
-            .is_empty()
+            .len(),
+        0
     );
 
     harness.state.link_requested(real.clone());

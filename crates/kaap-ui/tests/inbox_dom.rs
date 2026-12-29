@@ -42,16 +42,13 @@ struct RecordingNet {
 
 impl RecordingNet {
     fn remote(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .map(|requests| {
-                requests
-                    .iter()
-                    .filter(|url| !url.starts_with("data:"))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.requests.lock().map_or_default(|requests| {
+            requests
+                .iter()
+                .filter(|url| !url.starts_with("data:"))
+                .cloned()
+                .collect()
+        })
     }
 
     fn total(&self) -> usize {
@@ -103,8 +100,7 @@ impl ActionLog {
     fn take(&self) -> Vec<InboxAction> {
         self.0
             .lock()
-            .map(|mut actions| std::mem::take(&mut *actions))
-            .unwrap_or_default()
+            .map_or_default(|mut actions| std::mem::take(&mut *actions))
     }
 }
 
@@ -217,8 +213,7 @@ impl Screen {
         self.doc
             .inner
             .get_node(node_id)
-            .map(blitz_dom::Node::text_content)
-            .unwrap_or_default()
+            .map_or_default(blitz_dom::Node::text_content)
     }
 
     fn attr(&self, node_id: usize, name: &str) -> Option<String> {
@@ -575,6 +570,78 @@ fn every_control_has_a_name_and_states_explain_themselves() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn the_caret_of_the_search_field_can_be_seen_in_the_dark_theme() -> TestResult {
+    use kaap_ui::theme::{Color, ThemeMode, Token};
+    const WIDTH: u32 = 1440;
+    const HEIGHT: u32 = 200;
+
+    let mut view = inbox_view::sample_inbox();
+    view.focus = FocusRequest::default();
+    let mut screen = Screen::new(view);
+    screen.settle();
+    let input = screen
+        .focused()
+        .ok_or("the search field should have focus")?;
+    assert!(screen.focused_class().contains("k-search__input"));
+
+    let node = screen.doc.inner.get_node(input).ok_or("missing input")?;
+    let size = node.final_layout.size;
+    let mut left = 0.0_f32;
+    let mut top = 0.0_f32;
+    let mut current = Some(input);
+    while let Some(id) = current {
+        let node = screen.doc.inner.get_node(id).ok_or("missing node")?;
+        left += node.final_layout.location.x;
+        top += node.final_layout.location.y;
+        current = node.parent;
+    }
+
+    let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &screen.doc.inner, 1.0, WIDTH, HEIGHT),
+        WIDTH,
+        HEIGHT,
+    );
+    let color_at = |x: u32, y: u32| {
+        let offset = ((y * WIDTH + x) * 4) as usize;
+        Color {
+            r: pixels[offset],
+            g: pixels[offset + 1],
+            b: pixels[offset + 2],
+        }
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "laid out positions are small positive pixel values"
+    )]
+    let (x0, y0, x1, y1) = (
+        left as u32 + 4,
+        top as u32 + 4,
+        (left + size.width) as u32 - 50,
+        (top + size.height) as u32 - 4,
+    );
+
+    // The edited field is light even in the dark theme...
+    let background = ThemeMode::Dark.color(Token::FieldActiveBg);
+    assert_eq!(color_at(x1, y0), background);
+    // ...so the black caret Blitz paints stands out: a column at least ten
+    // pixels tall that contrasts 3:1 with the field.
+    let tallest = (x0..x1)
+        .map(|x| {
+            (y0..y1)
+                .filter(|y| color_at(x, *y).contrast_ratio(background) >= 3.0)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    assert!(
+        tallest >= 10,
+        "no visible caret, tallest dark column: {tallest}px"
+    );
+    Ok(())
+}
+
 #[component]
 fn NoticeApp() -> Element {
     rsx! {
@@ -613,11 +680,12 @@ fn a_blocking_notice_replaces_the_inbox() -> TestResult {
         .text_content();
     assert!(text.contains("Base locale verrouillée"));
     assert!(text.contains("kaap-cli recovery restore"));
-    assert!(
+    assert_eq!(
         doc.inner
             .query_selector_all(".k-app")
             .map_err(|_| "selector")?
-            .is_empty()
+            .len(),
+        0
     );
     // `ReadingView::Nothing` is what an inbox shows before any message is opened.
     assert_ne!(inbox_view::sample_inbox().reading, ReadingView::Nothing);

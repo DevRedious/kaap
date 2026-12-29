@@ -3,6 +3,11 @@
 //! Every message here is written for the tests, with `example.org` addresses.
 //! The bodies still go through `kaap-render`, like real mail.
 
+#![allow(
+    dead_code,
+    reason = "the snapshot example and the tests each use a part of these samples"
+)]
+
 use kaap_render::prepare_eml_embedded;
 use kaap_ui::icons::IconName;
 use kaap_ui::inbox::{

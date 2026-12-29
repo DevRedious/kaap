@@ -198,8 +198,7 @@ impl ProviderAdapter for ScriptedProvider {
             let updated_messages = self
                 .pending
                 .lock()
-                .map(|mut pending| std::mem::take(&mut *pending))
-                .unwrap_or_default();
+                .map_or_default(|mut pending| std::mem::take(&mut *pending));
             let last_uid = u32::try_from(self.next_uid.load(Ordering::SeqCst)).unwrap_or(u32::MAX);
             let inbox = Folder::new(self.inbox, account_id, "INBOX", FolderRole::Inbox, 0, 0)
                 .map_err(|err| ProviderError::Protocol(err.to_string()))?;
@@ -303,11 +302,11 @@ pub fn generated_summary(
         preview: String::new(),
         received_at: Timestamp::from_unix_millis(NEWEST_MILLIS - i64::from(index) * 60_000)?,
         flags: MessageFlags {
-            seen: index % 4 != 0,
-            flagged: index % 9 == 0,
+            seen: !index.is_multiple_of(4),
+            flagged: index.is_multiple_of(9),
             ..MessageFlags::default()
         },
-        has_attachments: index % 5 == 0,
+        has_attachments: index.is_multiple_of(5),
     })
 }
 

@@ -498,10 +498,14 @@ main {
   border-color: var(--kaap-border-strong);
 }
 
+/* Blitz paints the caret black, which cannot be seen on a dark field. A field
+ * being edited therefore takes a light background in both themes. */
 .k-search__input:focus,
 .k-search__input.is-focus {
   border-color: var(--kaap-accent-default);
   outline: 2px solid var(--kaap-accent-default);
+  background: var(--kaap-field-active-bg);
+  color: var(--kaap-field-active-text);
 }
 
 .k-search__input.is-disabled,
@@ -1445,8 +1449,17 @@ main {
 }
 
 .k-app--collapsed .k-sidebar__head {
-  justify-content: center;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 10px;
+  height: 82px;
   padding: 0;
+}
+
+.k-sidebar__logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .k-sidebar__brand {
@@ -1881,6 +1894,7 @@ main {
 
 .k-dialog {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 14px;

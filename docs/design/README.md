@@ -32,6 +32,14 @@ Le dossier [captures](captures/) garde les rendus de l'application à comparer a
 cargo run -p kaap-ui --example gallery_snapshot -- <dossier-de-sortie>
 ```
 
+Les écrans de la boîte de réception se capturent de la même façon, à partir de messages écrits pour les tests (adresses en `example.org`) :
+
+```bash
+cargo run -p kaap-ui --example inbox_snapshot -- <dossier-de-sortie>
+```
+
+Les captures de référence sont rangées par lot : [captures/ui-foundations](captures/ui-foundations/) pour la galerie, [captures/ui-inbox](captures/ui-inbox/) pour la boîte de réception.
+
 La galerie de composants se lance aussi dans une fenêtre :
 
 ```bash
@@ -40,4 +48,4 @@ cargo run -p kaap-ui --example gallery -- light
 cargo run -p kaap-ui --example gallery -- system
 ```
 
-Les limites de Blitz qui expliquent certains écarts sont décrites dans l'[ADR-0014](../adr/0014-ui-components-theme-and-blitz-limits.md).
+Les limites de Blitz qui expliquent certains écarts sont décrites dans l'[ADR-0014](../adr/0014-ui-components-theme-and-blitz-limits.md). Les choix propres à la boîte de réception (pagination, affichage des mails, liens, actions absentes) sont dans l'[ADR-0015](../adr/0015-inbox-screen-wiring-and-mail-isolation.md).

@@ -11,7 +11,7 @@ use crate::components::{
     Avatar, AvatarTone, Badge, BadgeTone, Banner, BannerTone, Button, ButtonVariant, Callout,
     FilterChip, FolderItem, IconButton, Kbd, LinkButton, LinkTone, MessageRow, SearchField,
 };
-use crate::icons::{Icon, IconName};
+use crate::icons::{BrandMark, Icon, IconName};
 use crate::theme::Token;
 
 /// Whole application window: starting notice, blocking notice, or the inbox.
@@ -188,8 +188,11 @@ fn Sidebar(
     rsx! {
         nav { class: "k-sidebar", aria_label: "{labels.sidebar}",
             div { class: "k-sidebar__head",
-                if !collapsed {
-                    span { class: "k-sidebar__brand", "KAAP" }
+                span { class: "k-sidebar__logo",
+                    BrandMark {}
+                    if !collapsed {
+                        span { class: "k-sidebar__brand", aria_hidden: "true", "KAAP" }
+                    }
                 }
                 IconButton {
                     icon: IconName::SidebarSimple,

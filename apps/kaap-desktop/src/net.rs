@@ -178,7 +178,7 @@ mod tests {
         ] {
             ask(&provider, url)?;
         }
-        assert!(recorder.urls.lock().map_err(|e| e.to_string())?.is_empty());
+        assert_eq!(recorder.urls.lock().map_err(|e| e.to_string())?.len(), 0);
         assert_eq!(gate.refused(), 4);
         assert_eq!(gate.passed(), 0);
         Ok(())

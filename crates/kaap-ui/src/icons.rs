@@ -196,6 +196,38 @@ impl IconName {
     }
 }
 
+const BRAND_MARK_DARK: &str = include_str!("../../../assets/brand/icon/kaap-icon-dark-32.svg");
+const BRAND_MARK_LIGHT: &str = include_str!("../../../assets/brand/icon/kaap-icon-light-32.svg");
+
+fn sized_mark(source: &str, size: u32) -> String {
+    source.replacen(
+        "width=\"32\" height=\"32\"",
+        &format!("width=\"{size}\" height=\"{size}\""),
+        1,
+    )
+}
+
+/// KAAP mark from the brand kit, in the variant matching the active theme.
+#[component]
+pub fn BrandMark(
+    /// Width and height in pixels.
+    #[props(default = 28)]
+    size: u32,
+) -> Element {
+    let dark = sized_mark(BRAND_MARK_DARK, size);
+    let light = sized_mark(BRAND_MARK_LIGHT, size);
+    rsx! {
+        span {
+            class: "k-icon",
+            style: "width: {size}px; height: {size}px;",
+            role: "img",
+            aria_label: "KAAP",
+            span { class: "k-icon__mode k-icon__mode--dark", dangerous_inner_html: "{dark}" }
+            span { class: "k-icon__mode k-icon__mode--light", dangerous_inner_html: "{light}" }
+        }
+    }
+}
+
 /// Inline icon painted with a color token. Decorative unless `label` is set.
 #[component]
 pub fn Icon(

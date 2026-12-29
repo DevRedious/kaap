@@ -9,7 +9,7 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | Crate | Version | Licence | Rôle | Raison du choix |
 |---|---|---|---|---|
 | `dioxus` (`features = ["native"]`) | `0.7.10` | `MIT OR Apache-2.0` | Framework UI déclaratif (VirtualDOM) | Dernière version stable compatible avec `dioxus-native 0.7.10` |
-| `dioxus-native` | `0.7.10` | `MIT OR Apache-2.0` | Intégration native sans WebView | Exécute Dioxus directement sur Blitz et Vello (ADR-0002) |
+| `dioxus-native` (`autofocus`) | `0.7.10` | `MIT OR Apache-2.0` | Intégration native sans WebView | Exécute Dioxus directement sur Blitz et Vello (ADR-0002) |
 | `blitz-dom` | `0.2.4` | `MIT OR Apache-2.0` | DOM, style Stylo, layout Taffy, texte Parley | Version requise par `dioxus-native 0.7.10` |
 | `blitz-html` | `0.2.0` | `MIT OR Apache-2.0` | Parseur HTML (`HtmlDocument::from_html`) | Série `0.2.x` alignée sur `blitz-dom 0.2.4` |
 | `blitz-paint` | `0.2.1` | `MIT OR Apache-2.0` | Traduction DOM vers scène `anyrender` | Série `0.2.x` alignée sur `blitz-dom 0.2.4` |
@@ -50,12 +50,16 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 | `rustls-pki-types` | `1.16.0` | `MIT OR Apache-2.0` | Types `ServerName` et PKI de `rustls` | Interface standard `rustls 0.23` |
 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | Consommation des streams `async-imap` | `TryStreamExt` pour collecter `FETCH` / `LIST` |
 | `chrono` | `0.4.46` | `MIT OR Apache-2.0` | Horodatages `INTERNALDATE` / RFC 2822 | Requis par `async-imap 0.12.0` et formatage dates CLI |
+| `chrono` (`clock`, dans `kaap-desktop` seulement) | `0.4.46` | `MIT OR Apache-2.0` | Heure locale des messages affichés | Ajoute `iana-time-zone 0.1.65` (`MIT OR Apache-2.0`) pour lire le fuseau du système. Sans elle, les heures seraient affichées en UTC |
+| `blitz-shell` | `0.2.3` | `MIT OR Apache-2.0` | Boucle d'événements et fenêtre | Déjà verrouillé par `dioxus-native`. Déclaré pour lancer la fenêtre avec nos propres fournisseurs réseau et navigation (ADR-0015) |
+| `blitz-net` | `0.2.1` | `MIT OR Apache-2.0` | Téléchargement des images distantes d'un mail | Déjà verrouillé par `dioxus-native`. N'est atteint qu'à travers le verrou réseau, après « Afficher les images » |
+| `webbrowser` | `1.2.8` | `MIT OR Apache-2.0` | Ouverture d'un lien confirmé dans le navigateur du système | Déjà verrouillé par `dioxus-native`. Appelé seulement après confirmation de l'adresse réelle |
 | `clap` (`derive`) | `4.6.10` | `MIT OR Apache-2.0` | Parsing des sous-commandes de `kaap-cli` | Interface CLI typée pour `account add`, `sync`, `list` |
 | `rpassword` | `8.0.0` | `Apache-2.0` | Lecture masquée du mot de passe IMAP | Évite les mots de passe en arguments CLI ou variables d'environnement |
 
-## Outils de développement de `kaap-ui`
+## Outils de développement de `kaap-ui` et `kaap-desktop`
 
-Ces crates ne servent qu'aux exemples et aux tests de `kaap-ui` (galerie de composants rendue sans fenêtre). Elles étaient déjà dans `Cargo.lock`, tirées par `dioxus-native`, et n'entrent dans aucun binaire livré.
+Ces crates ne servent qu'aux exemples et aux tests (galerie et écrans rendus sans fenêtre, mesures de fluidité). Elles étaient déjà dans `Cargo.lock`, tirées par `dioxus-native`, et n'entrent dans aucun binaire livré.
 
 | Crate | Version | Licence | Rôle |
 |---|---|---|---|

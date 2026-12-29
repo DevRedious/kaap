@@ -23,6 +23,8 @@
   --kaap-status-warning-subtle: #2E2614;
   --kaap-status-warning-border: #5C4A1E;
   --kaap-focus-gap: #0B0C0E;
+  --kaap-field-active-bg: #E6E8EC;
+  --kaap-field-active-text: #121417;
   --kaap-font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-medium: "Atkinson Hyperlegible Next Medium", "Atkinson Hyperlegible Next", system-ui, sans-serif;
   --kaap-font-sans-semibold: "Atkinson Hyperlegible Next SemiBold", "Atkinson Hyperlegible Next", system-ui, sans-serif;
@@ -52,6 +54,8 @@
   --kaap-status-warning-subtle: #FDF3DC;
   --kaap-status-warning-border: #EBC97A;
   --kaap-focus-gap: #FFFFFF;
+  --kaap-field-active-bg: #FFFFFF;
+  --kaap-field-active-text: #121417;
 }
 @media (prefers-color-scheme: light) {
   [data-theme="system"] {
@@ -77,5 +81,7 @@
     --kaap-status-warning-subtle: #FDF3DC;
     --kaap-status-warning-border: #EBC97A;
     --kaap-focus-gap: #FFFFFF;
+    --kaap-field-active-bg: #FFFFFF;
+    --kaap-field-active-text: #121417;
   }
 }

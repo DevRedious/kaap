@@ -110,6 +110,10 @@ fn screens() -> Vec<(&'static str, AppView)> {
     plain.reading = inbox_view::html_reading(false, true);
     plain.list.filter = ListFilter::Unread;
 
+    let mut text_mail = inbox_view::sample_inbox();
+    text_mail.reading = inbox_view::text_reading();
+    text_mail.focus = kaap_ui::inbox::FocusRequest::default();
+
     vec![
         ("inbox", inbox(inbox_view::sample_inbox())),
         ("inbox-collapsed", inbox(collapsed)),
@@ -117,6 +121,7 @@ fn screens() -> Vec<(&'static str, AppView)> {
         ("inbox-empty", inbox(inbox_view::empty_inbox())),
         ("link-prompt", inbox(link)),
         ("plain-text", inbox(plain)),
+        ("text-mail", inbox(text_mail)),
         (
             "unavailable",
             AppView::Unavailable(Notice {

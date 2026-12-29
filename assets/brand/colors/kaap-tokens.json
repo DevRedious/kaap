@@ -21,7 +21,9 @@
     "status-danger-border": "#5A2A2D",
     "status-warning-subtle": "#2E2614",
     "status-warning-border": "#5C4A1E",
-    "focus-gap": "#0B0C0E"
+    "focus-gap": "#0B0C0E",
+    "field-active-bg": "#E6E8EC",
+    "field-active-text": "#121417"
   },
   "light": {
     "bg-app": "#F7F8FA",
@@ -45,6 +47,8 @@
     "status-danger-border": "#F2B8BA",
     "status-warning-subtle": "#FDF3DC",
     "status-warning-border": "#EBC97A",
-    "focus-gap": "#FFFFFF"
+    "focus-gap": "#FFFFFF",
+    "field-active-bg": "#FFFFFF",
+    "field-active-text": "#121417"
   }
 }

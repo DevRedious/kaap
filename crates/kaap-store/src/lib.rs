@@ -2032,30 +2032,35 @@ mod tests {
             store.search(account_id, "camille facture", 10).await?,
             vec![invoice.id]
         );
-        assert!(
-            store
-                .search(account_id, "camille build", 10)
-                .await?
-                .is_empty()
+        assert_eq!(
+            store.search(account_id, "camille build", 10).await?,
+            Vec::<MessageId>::new()
         );
-        assert!(store.search(account_id, "   ", 10).await?.is_empty());
-        assert!(
-            store
-                .search(account_id, "\" OR NEAR( * -", 10)
-                .await?
-                .is_empty()
+        assert_eq!(
+            store.search(account_id, "   ", 10).await?,
+            Vec::<MessageId>::new()
+        );
+        assert_eq!(
+            store.search(account_id, "\" OR NEAR( * -", 10).await?,
+            Vec::<MessageId>::new()
         );
         assert_eq!(
             store.search(account_id, "build AND report", 10).await?,
             Vec::<MessageId>::new()
         );
-        assert!(store.search(AccountId::new(), "fact", 10).await?.is_empty());
+        assert_eq!(
+            store.search(AccountId::new(), "fact", 10).await?,
+            Vec::<MessageId>::new()
+        );
 
         // An updated subject replaces the indexed one instead of adding a row.
         let mut renamed = invoice.clone();
         renamed.subject = "Devis".to_string();
         store.upsert_message_summary(&renamed).await?;
-        assert!(store.search(account_id, "facture", 10).await?.is_empty());
+        assert_eq!(
+            store.search(account_id, "facture", 10).await?,
+            Vec::<MessageId>::new()
+        );
         assert_eq!(
             store.search(account_id, "devis", 10).await?,
             vec![invoice.id]

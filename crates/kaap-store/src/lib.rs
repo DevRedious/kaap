@@ -211,6 +211,14 @@ const MIGRATIONS: &[Migration] = &[
                 DELETE FROM messages_fts WHERE rowid = OLD.rowid;
             END;",
     },
+    Migration {
+        version: 4,
+        // Subjects and sender names synchronized before this version kept the
+        // escapes of IMAP quoted strings. Forgetting the cursors makes the
+        // next synchronization read every envelope again: summaries are
+        // updated in place, stored bodies are kept.
+        sql: "DELETE FROM sync_cursors;",
+    },
 ];
 
 const MASTER_KEY_KIND: &str = "sqlcipher_master_key";
@@ -1589,7 +1597,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
         }
 
         // Re-opening at the latest version is idempotent and preserves user_version.
@@ -1601,7 +1609,7 @@ mod tests {
                         .map_err(storage_err)
                 })
                 .await?;
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
 
             store
                 .run_blocking(|conn| {
@@ -1616,7 +1624,7 @@ mod tests {
             err,
             Err(StoreError::UnsupportedSchemaVersion {
                 current: 999,
-                max_supported: 3
+                max_supported: 4
             })
         ));
 
@@ -2108,6 +2116,66 @@ mod tests {
         assert_eq!(
             store.search(account_id, "planning", 10).await?,
             vec![summary.id]
+        );
+
+        let _ = std::fs::remove_file(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_4_forgets_cursors_so_envelopes_are_read_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let db_path = std::env::temp_dir().join(format!("kaap-store-recursor-{nonce}.db"));
+        let key = test_secret();
+        let account_id = AccountId::new();
+        let folder_id = FolderId::new();
+        let summary = summary_for(account_id, folder_id, 1, "Camille", r#"Re: \"Budget\""#)?;
+        {
+            let store = SqliteStore::open_encrypted(&db_path, &key)?;
+            let account = Account::new(
+                account_id,
+                "Reader",
+                MailAddress::parse("reader@example.org", None)?,
+                ProviderKind::Imap,
+            )?;
+            store.upsert_account(&account).await?;
+            let folder = Folder::new(folder_id, account_id, "INBOX", FolderRole::Inbox, 0, 0)?;
+            store
+                .upsert_folders(account_id, std::slice::from_ref(&folder))
+                .await?;
+            store.upsert_message_summary(&summary).await?;
+            store.store_raw_message(summary.id, b"raw body").await?;
+            // A version 3 profile that already synchronized once.
+            let account = account_id.to_string();
+            store
+                .run_blocking(move |conn| {
+                    conn.execute(
+                        "INSERT INTO sync_cursors (account_id, token) VALUES (?1, 'v1:7:42')",
+                        [account],
+                    )
+                    .map_err(storage_err)?;
+                    conn.pragma_update(None, "user_version", 3_u32)
+                        .map_err(storage_err)
+                })
+                .await?;
+            assert!(store.load_cursor(account_id).await?.is_some());
+        }
+
+        let store = SqliteStore::open_encrypted(&db_path, &key)?;
+        // No cursor: the next synchronization is a full one...
+        assert!(store.load_cursor(account_id).await?.is_none());
+        // ...and nothing stored locally was lost meanwhile.
+        assert_eq!(
+            store
+                .list_folder_messages(folder_id, MessageFilter::All, 10, 0)
+                .await?
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.load_raw_message(summary.id).await?.as_deref(),
+            Some(&b"raw body"[..])
         );
 
         let _ = std::fs::remove_file(&db_path);

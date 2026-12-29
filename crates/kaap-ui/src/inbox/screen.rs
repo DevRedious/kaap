@@ -1,11 +1,14 @@
 //! Components of the inbox screen.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 
 use super::{
-    AppView, EmptyReason, FocusTarget, FolderView, InboxAction, InboxLabels, InboxView,
-    LinkPromptView, LinkWarning, ListFilter, ListState, ListView, MessageHeaderView, MessageView,
-    Notice, ReadingView, RemoteContent, SyncView,
+    AppView, EmptyReason, FocusRequest, FocusTarget, FolderView, InboxAction, InboxLabels,
+    InboxView, LinkPromptView, LinkWarning, ListFilter, ListState, ListView, MessageHeaderView,
+    MessageView, Notice, ReadingView, RemoteContent, SyncView,
 };
 use crate::components::{
     Avatar, AvatarTone, Badge, BadgeTone, Banner, BannerTone, Button, ButtonVariant, Callout,
@@ -56,6 +59,37 @@ fn NoticeScreen(notice: Notice) -> Element {
     }
 }
 
+/// Keys under which the focusable targets are mounted.
+///
+/// Blitz gives focus when an element with `autofocus` is created, so serving a
+/// request means changing the key of its target. Each key changes only when a
+/// new request names its element: an element that is merely drawn again, or
+/// taken out and put back (a list being reloaded), keeps its key, carries no
+/// `autofocus` and therefore never takes the focus from where the reader is.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct FocusKeys {
+    served: Option<u32>,
+    search: u32,
+    row: Option<(String, u32)>,
+    dialog: u32,
+}
+
+impl FocusKeys {
+    /// Records `request`. Returns its target if it was not served yet.
+    fn serve(&mut self, request: &FocusRequest) -> Option<FocusTarget> {
+        if self.served == Some(request.token) {
+            return None;
+        }
+        self.served = Some(request.token);
+        match &request.target {
+            FocusTarget::Search => self.search = request.token,
+            FocusTarget::Row(key) => self.row = Some((key.clone(), request.token)),
+            FocusTarget::Dialog => self.dialog = request.token,
+        }
+        Some(request.target.clone())
+    }
+}
+
 /// Inbox: sidebar, message list and reading pane.
 #[component]
 pub fn InboxScreen(
@@ -74,17 +108,16 @@ pub fn InboxScreen(
         "k-app"
     };
     let prompt_open = view.link_prompt.is_some();
-    let search_focus = match view.focus.target {
-        FocusTarget::Search => Some(view.focus.token),
-        FocusTarget::Row(_) => None,
-    };
-    let row_focus = match &view.focus.target {
-        FocusTarget::Row(key) => Some((key.clone(), view.focus.token)),
-        FocusTarget::Search => None,
-    };
+    let focus_keys = use_hook(|| Rc::new(RefCell::new(FocusKeys::default())));
+    let fresh = focus_keys.borrow_mut().serve(&view.focus);
+    let keys = focus_keys.borrow().clone();
     rsx! {
         div {
             class: "{class}",
+            // Blitz takes the focus away on any click outside a text field,
+            // buttons included, and a key pressed without focus never reaches
+            // this screen. Every such click therefore asks for the focus back.
+            onclick: move |_| onaction.call(InboxAction::RestoreFocus),
             onkeydown: move |event| {
                 // Blitz hands the event to every ancestor in turn and Dioxus
                 // bubbles each time: without this, the handler runs once per
@@ -108,17 +141,30 @@ pub fn InboxScreen(
             MessageList {
                 list: view.list.clone(),
                 sync: view.sync.clone(),
-                search_focus,
-                row_focus,
+                search_key: keys.search,
+                search_autofocus: fresh == Some(FocusTarget::Search),
+                row_key: keys.row.clone(),
+                row_autofocus: matches!(fresh, Some(FocusTarget::Row(_))),
                 labels,
                 onaction,
             }
             ReadingPane { reading: view.reading.clone(), labels, onaction }
             if let Some(prompt) = view.link_prompt.clone() {
-                LinkPrompt { prompt, labels, onaction }
+                LinkPrompt {
+                    prompt,
+                    focus_key: keys.dialog,
+                    autofocus: fresh == Some(FocusTarget::Dialog),
+                    labels,
+                    onaction,
+                }
             }
         }
     }
+}
+
+/// Whether two texts read the same, whatever their case and outer spaces.
+fn same_text(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 /// Maps a key pressed anywhere on the screen to an action.
@@ -213,7 +259,11 @@ fn Sidebar(
                 if !collapsed {
                     div { class: "k-sidebar__identity",
                         span { class: "k-sidebar__name", "{account_name}" }
-                        span { class: "k-sidebar__address", "{account_address}" }
+                        // An account without a name of its own is named by its
+                        // address: once is enough.
+                        if !same_text(&account_name, &account_address) {
+                            span { class: "k-sidebar__address", "{account_address}" }
+                        }
                     }
                 }
             }
@@ -252,13 +302,14 @@ fn Sidebar(
 fn MessageList(
     list: ListView,
     sync: SyncView,
-    search_focus: Option<u32>,
-    row_focus: Option<(String, u32)>,
+    search_key: u32,
+    search_autofocus: bool,
+    row_key: Option<(String, u32)>,
+    row_autofocus: bool,
     labels: InboxLabels,
     onaction: EventHandler<InboxAction>,
 ) -> Element {
     let syncing = sync == SyncView::Running;
-    let search_token = search_focus.unwrap_or(0);
     rsx! {
         section { class: "k-list", aria_label: "{list.title}",
             header { class: "k-list__head",
@@ -275,15 +326,17 @@ fn MessageList(
                 }
             }
             div { class: "k-list__search",
-                for token in [search_token] {
+                for token in [search_key] {
                     SearchField {
                         key: "search-{token}",
                         label: labels.search.to_string(),
                         value: list.query.clone(),
                         placeholder: labels.search.to_string(),
                         shortcut: Some("/".to_string()),
-                        autofocus: search_focus.is_some(),
+                        autofocus: search_autofocus,
                         oninput: move |text| onaction.call(InboxAction::SetQuery(text)),
+                        onentered: move |()| onaction.call(InboxAction::SearchFocused),
+                        onsurround: move |()| onaction.call(InboxAction::FocusSearch),
                         onkeydown: move |event: KeyboardEvent| {
                             match event.key() {
                                 Key::Escape => {
@@ -382,7 +435,7 @@ fn MessageList(
                         div { class: "k-list__rows", role: "list", aria_label: "{labels.messages}",
                             for row in rows {
                                 {
-                                    let focus_token = row_focus
+                                    let focus_token = row_key
                                         .as_ref()
                                         .filter(|(key, _)| *key == row.key)
                                         .map(|(_, token)| *token);
@@ -411,7 +464,7 @@ fn MessageList(
                                             attachment_label: labels.attachment.to_string(),
                                             flagged_label: labels.flagged.to_string(),
                                             max_chars: 48,
-                                            autofocus: focus_token.is_some(),
+                                            autofocus: row_autofocus && focus_token.is_some(),
                                             onpress: move |()| {
                                                 onaction.call(InboxAction::OpenMessage(key.clone()));
                                             },
@@ -462,6 +515,13 @@ fn ReadingPane(
         ReadingView::Ready(message) if message.body.has_html() => Some(message.body.shows_text()),
         _ => None,
     };
+    // A new message is read from its first line: the scrolling container is
+    // mounted again, since Blitz keeps the position of a container it reuses.
+    let scroll_key = match &reading {
+        ReadingView::Nothing => String::new(),
+        ReadingView::Loading(header) | ReadingView::Error { header, .. } => header.key.clone(),
+        ReadingView::Ready(message) => message.header.key.clone(),
+    };
     rsx! {
         section { class: "k-reading", aria_label: "{labels.body}",
             header { class: "k-reading__bar",
@@ -485,39 +545,50 @@ fn ReadingPane(
                     large: true,
                 }
             }
-            div { class: "k-reading__scroll",
-                match reading {
-                    ReadingView::Nothing => rsx! {
-                        div { class: "k-empty", role: "status",
-                            Icon { name: IconName::Tray, color: Token::TextMuted, size: 28 }
-                            div { class: "k-empty__title", "{labels.nothing_title}" }
-                            div { class: "k-empty__text", "{labels.nothing_text}" }
-                        }
-                    },
-                    ReadingView::Loading(header) => rsx! {
-                        MessageHeader { header, labels }
-                        div { class: "k-reading__status", role: "status", "{labels.message_loading}" }
-                    },
-                    ReadingView::Error { header, message } => rsx! {
-                        MessageHeader { header, labels }
-                        Banner {
-                            title: labels.message_error_title.to_string(),
-                            text: message,
-                            tone: BannerTone::Warning,
-                            icon: Some(IconName::WarningFill),
-                            LinkButton {
-                                label: labels.retry.to_string(),
-                                tone: LinkTone::Accent,
-                                onpress: move |()| onaction.call(InboxAction::RetryMessage),
-                            }
-                        }
-                    },
-                    ReadingView::Ready(message) => rsx! {
-                        OpenMessage { message: *message, labels, onaction }
-                    },
+            for key in [scroll_key] {
+                div { key: "scroll-{key}", class: "k-reading__scroll",
+                    ReadingBody { reading: reading.clone(), labels, onaction }
                 }
             }
         }
+    }
+}
+
+#[component]
+fn ReadingBody(
+    reading: ReadingView,
+    labels: InboxLabels,
+    onaction: EventHandler<InboxAction>,
+) -> Element {
+    match reading {
+        ReadingView::Nothing => rsx! {
+            div { class: "k-empty", role: "status",
+                Icon { name: IconName::Tray, color: Token::TextMuted, size: 28 }
+                div { class: "k-empty__title", "{labels.nothing_title}" }
+                div { class: "k-empty__text", "{labels.nothing_text}" }
+            }
+        },
+        ReadingView::Loading(header) => rsx! {
+            MessageHeader { header, labels }
+            div { class: "k-reading__status", role: "status", "{labels.message_loading}" }
+        },
+        ReadingView::Error { header, message } => rsx! {
+            MessageHeader { header, labels }
+            Banner {
+                title: labels.message_error_title.to_string(),
+                text: message,
+                tone: BannerTone::Warning,
+                icon: Some(IconName::WarningFill),
+                LinkButton {
+                    label: labels.retry.to_string(),
+                    tone: LinkTone::Accent,
+                    onpress: move |()| onaction.call(InboxAction::RetryMessage),
+                }
+            }
+        },
+        ReadingView::Ready(message) => rsx! {
+            OpenMessage { message: *message, labels, onaction }
+        },
     }
 }
 
@@ -539,7 +610,7 @@ fn MessageHeader(header: MessageHeaderView, labels: InboxLabels) -> Element {
             div { class: "k-reading__who",
                 div { class: "k-reading__sender",
                     span { class: "k-reading__name", "{header.sender_name}" }
-                    if header.sender_address != header.sender_name {
+                    if !same_text(&header.sender_address, &header.sender_name) {
                         span { class: "k-reading__address", "{header.sender_address}" }
                     }
                 }
@@ -610,6 +681,8 @@ fn OpenMessage(
 #[component]
 fn LinkPrompt(
     prompt: LinkPromptView,
+    focus_key: u32,
+    autofocus: bool,
     labels: InboxLabels,
     onaction: EventHandler<InboxAction>,
 ) -> Element {
@@ -662,12 +735,12 @@ fn LinkPrompt(
                     div { class: "k-dialog__url", "{url}" }
                 }
                 div { class: "k-dialog__actions",
-                    for token in [url.clone()] {
+                    for token in [focus_key] {
                         button {
-                            key: "{token}",
+                            key: "cancel-{token}",
                             class: "k-btn k-btn--secondary k-focusable",
                             r#type: "button",
-                            autofocus: "true",
+                            autofocus: if autofocus { "true" },
                             onclick: move |_| onaction.call(InboxAction::CancelLink),
                             "{labels.link_cancel}"
                         }

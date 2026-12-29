@@ -249,6 +249,9 @@ pub enum ReadingView {
 /// Header of an open message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageHeaderView {
+    /// Stable identifier of the message. The reading pane starts again from
+    /// the top when it changes.
+    pub key: String,
     /// Subject line.
     pub subject: String,
     /// Sender display name, or address when no name was given.
@@ -374,7 +377,8 @@ pub enum SyncView {
 /// Keyboard focus the screen must give once.
 ///
 /// Blitz has no call to focus an element. The screen therefore mounts the
-/// target again with `autofocus`, and `token` tells it when to do so.
+/// target again with `autofocus`, and `token` tells it when to do so. A request
+/// is served once: showing the same view again never moves the focus.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FocusRequest {
     /// Element to focus.
@@ -391,6 +395,8 @@ pub enum FocusTarget {
     Search,
     /// The message row with this key.
     Row(String),
+    /// The default button of the link confirmation.
+    Dialog,
 }
 
 /// What the reader did on the inbox screen.
@@ -428,6 +434,11 @@ pub enum InboxAction {
     ConfirmLink,
     /// Dismiss the link awaiting confirmation.
     CancelLink,
+    /// The reader clicked in the search field and is typing there.
+    SearchFocused,
+    /// The reader clicked somewhere that takes no keyboard focus: give it
+    /// back to the list, or the shortcuts would stop working.
+    RestoreFocus,
     /// Give keyboard focus to the search field.
     FocusSearch,
     /// Give keyboard focus back to the message list.

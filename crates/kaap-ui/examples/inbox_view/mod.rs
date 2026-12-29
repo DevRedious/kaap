@@ -101,6 +101,7 @@ pub fn sample_rows(count: usize) -> Vec<MessageRowView> {
 
 fn header(sender: &str, address: &str, subject: &str) -> MessageHeaderView {
     MessageHeaderView {
+        key: subject.to_string(),
         subject: subject.to_string(),
         sender_name: sender.to_string(),
         sender_address: address.to_string(),
@@ -158,6 +159,83 @@ pub fn text_reading() -> ReadingView {
         body: MailBody::from_embedded(&mail, false),
         remote: RemoteContent::None,
         attachments: Vec::new(),
+    }))
+}
+
+/// Number of paragraphs of [`long_html_reading`] and of lines of [`long_text_reading`].
+pub const LONG_MAIL_PARTS: usize = 60;
+
+/// Last words of the long test messages.
+pub const LONG_MAIL_END: &str = "Last line of the long mail.";
+
+fn long_attachments() -> Vec<AttachmentView> {
+    vec![AttachmentView {
+        name: "minutes-annex.pdf".to_string(),
+        size: "812,4 Ko".to_string(),
+    }]
+}
+
+/// Reading pane for a formatted message several windows high: a centered
+/// 600 pixel table, as newsletters are built.
+///
+/// # Panics
+/// Panics if the test message cannot be parsed, which would be a bug in it.
+#[must_use]
+pub fn long_html_reading() -> ReadingView {
+    let paragraphs: Vec<String> = (1..=LONG_MAIL_PARTS)
+        .map(|index| {
+            format!(
+                "<tr><td style=\"padding:6px 0\">Paragraph {index} of the minutes, \
+                 with enough words to fill a line of the reading pane.</td></tr>"
+            )
+        })
+        .collect();
+    let raw = format!(
+        "From: Atelier Nord <contact@example.org>\r\nTo: Morgan <morgan@example.org>\r\n\
+         Subject: Minutes of the December review\r\nMIME-Version: 1.0\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\r\n\
+         <html><body><table width=\"100%\"><tr><td align=\"center\">\
+         <table width=\"600\"><tr><td><h2>Minutes of the December review</h2></td></tr>\
+         {}<tr><td><p>{LONG_MAIL_END}</p></td></tr></table>\
+         </td></tr></table></body></html>\r\n",
+        paragraphs.concat()
+    );
+    let mail = prepare_eml_embedded(raw.as_bytes(), false)
+        .unwrap_or_else(|err| panic!("test message must parse: {err}"));
+    ReadingView::Ready(Box::new(MessageView {
+        header: header(
+            "Atelier Nord",
+            "contact@example.org",
+            "Minutes of the December review",
+        ),
+        body: MailBody::from_embedded(&mail, false),
+        remote: RemoteContent::None,
+        attachments: long_attachments(),
+    }))
+}
+
+/// Reading pane for a plain-text message several windows high.
+///
+/// # Panics
+/// Panics if the test message cannot be parsed, which would be a bug in it.
+#[must_use]
+pub fn long_text_reading() -> ReadingView {
+    let lines: Vec<String> = (1..=LONG_MAIL_PARTS)
+        .map(|index| format!("Line {index} of the build log.\r\n"))
+        .collect();
+    let raw = format!(
+        "From: Forge CI <ci@example.org>\r\nTo: Morgan <morgan@example.org>\r\n\
+         Subject: Full log of build 482\r\nMIME-Version: 1.0\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{}{LONG_MAIL_END}\r\n",
+        lines.concat()
+    );
+    let mail = prepare_eml_embedded(raw.as_bytes(), false)
+        .unwrap_or_else(|err| panic!("test message must parse: {err}"));
+    ReadingView::Ready(Box::new(MessageView {
+        header: header("Forge CI", "ci@example.org", "Full log of build 482"),
+        body: MailBody::from_embedded(&mail, false),
+        remote: RemoteContent::None,
+        attachments: long_attachments(),
     }))
 }
 

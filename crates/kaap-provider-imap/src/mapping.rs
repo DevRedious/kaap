@@ -1,6 +1,8 @@
 //! Pure IMAP protocol-to-domain mapping helpers (`SPECIAL-USE`, `ENVELOPE`, `BODYSTRUCTURE`,
 //! `FLAGS`, `INTERNALDATE`).
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 use chrono::DateTime;
 use imap_proto::{Address, AttributeValue, BodyStructure, Envelope, NameAttribute, Response};
@@ -214,14 +216,16 @@ fn map_address_list(list: Option<&[Address<'_>]>) -> Vec<MailAddress> {
 }
 
 fn map_imap_address(addr: &Address<'_>) -> Option<MailAddress> {
-    let local = addr
-        .mailbox
-        .as_deref()
-        .map(|b| String::from_utf8_lossy(b).trim().to_string())?;
-    let host = addr
-        .host
-        .as_deref()
-        .map(|b| String::from_utf8_lossy(b).trim().to_string())?;
+    let local = addr.mailbox.as_deref().map(|b| {
+        String::from_utf8_lossy(&unescape_imap_string(b))
+            .trim()
+            .to_string()
+    })?;
+    let host = addr.host.as_deref().map(|b| {
+        String::from_utf8_lossy(&unescape_imap_string(b))
+            .trim()
+            .to_string()
+    })?;
     let combined = format!("{local}@{host}");
     let display_name = addr
         .name
@@ -270,8 +274,43 @@ fn has_non_inline_attachments(bs: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// Removes the escapes of an IMAP quoted string (`\"` and `\\`).
+///
+/// `imap-proto` hands back the bytes found between the quotes without
+/// decoding them, and gives a literal the same type: nothing tells the two
+/// apart afterwards. A literal is sent as is and must keep its backslashes.
+/// The content itself settles most cases: in a quoted string, every backslash
+/// is followed by `"` or `\`, every `"` is escaped, and there is no line
+/// break. Bytes that break one of these rules can only come from a literal and
+/// are returned untouched.
+///
+/// One case stays ambiguous: a literal whose own text happens to contain only
+/// well-formed `\"` or `\\` pairs. It is read as a quoted string, since
+/// servers send far more escaped quotes than such literals.
+fn unescape_imap_string(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.contains(&b'\\') {
+        return Cow::Borrowed(bytes);
+    }
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut rest = bytes.iter().copied();
+    while let Some(byte) = rest.next() {
+        match byte {
+            b'\\' => match rest.next() {
+                Some(escaped @ (b'"' | b'\\')) => decoded.push(escaped),
+                // A backslash before anything else: not a quoted string.
+                _ => return Cow::Borrowed(bytes),
+            },
+            // A bare quote or a line break cannot appear in a quoted string.
+            b'"' | b'\r' | b'\n' => return Cow::Borrowed(bytes),
+            other => decoded.push(other),
+        }
+    }
+    Cow::Owned(decoded)
+}
+
 fn decode_header_bytes(bytes: &[u8]) -> String {
-    let raw = String::from_utf8_lossy(bytes);
+    let bytes = unescape_imap_string(bytes);
+    let raw = String::from_utf8_lossy(&bytes);
     let decoded = decode_rfc2047(raw.as_ref());
     unfold_rfc5322(&decoded).trim().to_string()
 }
@@ -531,5 +570,75 @@ mod tests {
 
         let encoded_with_outer_spaces = b"\r\n =?UTF-8?Q?_Trimmed_?=\r\n ";
         assert_eq!(decode_header_bytes(encoded_with_outer_spaces), "Trimmed");
+    }
+
+    #[test]
+    fn quoted_string_escapes_are_removed_and_literals_are_kept() {
+        let unescape = |text: &str| {
+            String::from_utf8_lossy(&unescape_imap_string(text.as_bytes())).into_owned()
+        };
+        // Quoted strings, as the server escapes them.
+        assert_eq!(unescape(r#"Re: \"Budget\" 2027"#), r#"Re: "Budget" 2027"#);
+        assert_eq!(unescape(r"C:\\Users\\morgan"), r"C:\Users\morgan");
+        assert_eq!(unescape(r#"\\\""#), r#"\""#);
+        assert_eq!(unescape("no escape"), "no escape");
+        // Only a literal can hold these: nothing is removed.
+        assert_eq!(unescape(r"C:\Users\morgan"), r"C:\Users\morgan");
+        assert_eq!(unescape(r#"say "hi" \o/"#), r#"say "hi" \o/"#);
+        assert_eq!(unescape(r#"a \" then a bare ""#), r#"a \" then a bare ""#);
+        assert_eq!(unescape("ends with \\"), "ends with \\");
+        assert_eq!(unescape("two\r\n lines \\\""), "two\r\n lines \\\"");
+    }
+
+    #[test]
+    fn envelope_subject_and_sender_name_lose_their_imap_escapes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // The subject is a quoted string, the second one a literal with real
+        // backslashes; the sender name is quoted, with an encoded word after
+        // the escaped quotes.
+        let literal_subject = r#"Path C:\tmp and a "quote""#;
+        let fetch = |uid: u32, subject: &str| {
+            format!(
+                concat!(
+                    "* {uid} FETCH (UID {uid} FLAGS () ",
+                    "INTERNALDATE \"21-Dec-2026 10:15:30 +0100\" ",
+                    "ENVELOPE (\"Mon, 21 Dec 2026 10:15:00 +0100\" {subject} ",
+                    "((\"Camille \\\"Cam\\\" =?UTF-8?Q?Rou=C3=A9?=\" NIL \"camille\" \"example.org\")) ",
+                    "NIL NIL ((NIL NIL \"reader\" \"example.org\")) NIL NIL NIL \"<m{uid}@example.org>\"))\r\n"
+                ),
+                uid = uid,
+                subject = subject,
+            )
+        };
+        let quoted = fetch(1, r#""Re: \"Budget\" \\ plan""#);
+        let literal = fetch(
+            2,
+            &format!("{{{}}}\r\n{literal_subject}", literal_subject.len()),
+        );
+
+        let summary = |raw: &str| -> Result<MessageSummary, Box<dyn std::error::Error>> {
+            let (_, response) =
+                Response::parse(raw.as_bytes()).map_err(|err| format!("parse: {err:?}"))?;
+            let synced = map_fetch_response_to_summary(
+                AccountId::new(),
+                FolderId::new(),
+                "INBOX",
+                1,
+                &response,
+            )?;
+            Ok(synced.summary)
+        };
+
+        let from_quoted = summary(&quoted)?;
+        assert_eq!(from_quoted.subject, r#"Re: "Budget" \ plan"#);
+        assert_eq!(
+            from_quoted.from.display_name(),
+            Some(r#"Camille "Cam" Roué"#)
+        );
+        assert_eq!(from_quoted.from.as_str(), "camille@example.org");
+
+        let from_literal = summary(&literal)?;
+        assert_eq!(from_literal.subject, literal_subject);
+        Ok(())
     }
 }

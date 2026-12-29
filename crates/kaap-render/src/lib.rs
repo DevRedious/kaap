@@ -16,6 +16,8 @@
 //! `dioxus-native`, `blitz-shell`), storage (`kaap-store`, `rusqlite`),
 //! or secret store (`kaap-secrets`, `keyring`).
 
+mod structure;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -417,10 +419,10 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
                         None
                     }
                 }
-                // A link is followed in the system browser, which has no use
-                // for an address embedded in the mail itself.
-                ("a", "href") => (!value.trim_start().to_ascii_lowercase().starts_with("data:"))
-                    .then(|| value.into()),
+                // A link is followed in the system browser: only a complete
+                // web or mail address is of any use there. Anything else is
+                // dropped, and the link becomes plain text.
+                ("a", "href") => is_followable_link(value).then(|| value.into()),
                 (_, "style") => {
                     let remote_urls = count_remote_css_urls(value);
                     let kept = if remote_urls == 0 {
@@ -442,7 +444,9 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
 
     let displayed = displayed.lock().map_or_default(|values| values.clone());
     Fragment {
-        html,
+        // Blitz does not repair misplaced table parts: do it here, or their
+        // text would be hidden and printed on standard output.
+        html: structure::repair(&html),
         remote: remote.load(Ordering::Relaxed),
         displayed,
     }
@@ -457,7 +461,7 @@ fn extract_links(html: &str) -> Vec<LinkInfo> {
     let mut rest = html;
     while let Some(start) = rest.find("<a") {
         let tag = &rest[start..];
-        let tag_len = tag_length(tag);
+        let tag_len = structure::tag_length(tag);
         let is_anchor = tag[2..]
             .chars()
             .next()
@@ -478,20 +482,6 @@ fn extract_links(html: &str) -> Vec<LinkInfo> {
         rest = &body[end..];
     }
     links
-}
-
-/// Length of the tag starting at the beginning of `html`, closing `>` included.
-/// A `>` inside a quoted attribute value does not end the tag.
-fn tag_length(html: &str) -> usize {
-    let mut quoted = false;
-    for (index, byte) in html.bytes().enumerate() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b'>' if !quoted => return index + 1,
-            _ => {}
-        }
-    }
-    html.len()
 }
 
 /// Decoded value of the double-quoted attribute `name` in the tag `tag`.
@@ -518,7 +508,7 @@ fn visible_text(html: &str) -> String {
         text.push_str(&rest[..start]);
         text.push(' ');
         rest = &rest[start..];
-        rest = &rest[tag_length(rest)..];
+        rest = &rest[structure::tag_length(rest)..];
     }
     text.push_str(rest);
     unescape_html(&text)
@@ -534,6 +524,10 @@ fn unescape_html(text: &str) -> String {
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
+}
+
+fn is_followable_link(href: &str) -> bool {
+    Url::parse(href.trim()).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
 }
 
 fn is_data_image_url(url: &str) -> bool {
@@ -725,6 +719,12 @@ fn allowed_tag_attributes() -> HashMap<&'static str, HashSet<&'static str>> {
         ]),
     );
     tag_attrs.insert("tr", HashSet::from(["bgcolor", "align", "valign"]));
+    for tag in ["thead", "tbody", "tfoot"] {
+        tag_attrs.insert(tag, HashSet::from(["align", "valign"]));
+    }
+    for tag in ["div", "p", "h1", "h2", "h3", "h4", "h5", "h6"] {
+        tag_attrs.insert(tag, HashSet::from(["align"]));
+    }
     tag_attrs
 }
 

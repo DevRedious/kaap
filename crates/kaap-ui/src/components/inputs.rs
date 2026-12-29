@@ -191,6 +191,14 @@ pub fn SearchField(
     /// Called for every key pressed in the field, before the screen sees it.
     #[props(default)]
     onkeydown: EventHandler<KeyboardEvent>,
+    /// Called when the reader clicks in the text itself: the field has focus
+    /// and the caret is where the click landed.
+    #[props(default)]
+    onentered: EventHandler<()>,
+    /// Called when the reader clicks on what is drawn over the field (icon,
+    /// placeholder, shortcut): the field did not take focus by itself.
+    #[props(default)]
+    onsurround: EventHandler<()>,
 ) -> Element {
     let input_class = classes(&[
         "k-search__input",
@@ -200,7 +208,15 @@ pub fn SearchField(
     let box_class = classes(&["k-search", flag(disabled, "is-disabled")]);
     let show_placeholder = value.is_empty() && !placeholder.is_empty();
     rsx! {
-        div { class: "{box_class}", role: "search",
+        div {
+            class: "{box_class}",
+            role: "search",
+            onclick: move |event| {
+                event.stop_propagation();
+                if !disabled {
+                    onsurround.call(());
+                }
+            },
             if disabled {
                 span {
                     class: "{input_class} k-search__input--static",
@@ -220,6 +236,10 @@ pub fn SearchField(
                     autofocus: if autofocus { "true" },
                     oninput: move |event| oninput.call(event.value()),
                     onkeydown: move |event| onkeydown.call(event),
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        onentered.call(());
+                    },
                 }
             }
             // After the field, so a sibling selector can recolor them while

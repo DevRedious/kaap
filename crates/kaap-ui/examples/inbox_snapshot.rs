@@ -50,9 +50,18 @@ fn load_pending(doc: &mut DioxusDocument, pending: &Mutex<Vec<Resource>>) -> usi
     count
 }
 
+/// Where the reading pane is scrolled to before the screen is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scroll {
+    Top,
+    /// As far down as the wheel goes.
+    Bottom,
+}
+
 fn render(
     theme: ThemeChoice,
     view: AppView,
+    scroll: Scroll,
     path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pending: Arc<Mutex<Vec<Resource>>> = Arc::new(Mutex::new(Vec::new()));
@@ -79,6 +88,16 @@ fn render(
     while load_pending(&mut doc, &pending) > 0 {
         doc.inner.resolve(0.0);
     }
+    if scroll == Scroll::Bottom {
+        let pane = doc
+            .inner
+            .query_selector(".k-reading__scroll")
+            .map_err(|_| "invalid selector")?
+            .ok_or("no reading pane")?;
+        // The same call the window makes for the mouse wheel.
+        while doc.inner.scroll_node_by_has_changed(pane, 0.0, -60.0) {}
+        doc.inner.resolve(0.0);
+    }
 
     let pixels = anyrender::render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| blitz_paint::paint_scene(scene, &doc.inner, 2.0, width, height),
@@ -97,7 +116,7 @@ fn render(
     Ok(())
 }
 
-fn screens() -> Vec<(&'static str, AppView)> {
+fn screens() -> Vec<(&'static str, AppView, Scroll)> {
     let inbox = |view: InboxView| AppView::Inbox(Box::new(view));
 
     let mut collapsed = inbox_view::sample_inbox();
@@ -105,6 +124,10 @@ fn screens() -> Vec<(&'static str, AppView)> {
 
     let mut link = inbox_view::sample_inbox();
     link.link_prompt = Some(inbox_view::link_prompt());
+    link.focus = kaap_ui::inbox::FocusRequest {
+        target: kaap_ui::inbox::FocusTarget::Dialog,
+        token: 1,
+    };
 
     let mut plain = inbox_view::sample_inbox();
     plain.reading = inbox_view::html_reading(false, true);
@@ -114,14 +137,34 @@ fn screens() -> Vec<(&'static str, AppView)> {
     text_mail.reading = inbox_view::text_reading();
     text_mail.focus = kaap_ui::inbox::FocusRequest::default();
 
+    // The long mail is the one of the third row: select and focus that row.
+    let mut long_mail = inbox_view::sample_inbox();
+    long_mail.reading = inbox_view::long_html_reading();
+    let mut rows = inbox_view::sample_rows(50);
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.selected = index == 2;
+    }
+    rows[2].subject = "Minutes of the December review".to_string();
+    long_mail.list.state = kaap_ui::inbox::ListState::Ready(rows);
+    long_mail.focus = kaap_ui::inbox::FocusRequest {
+        target: kaap_ui::inbox::FocusTarget::Row("message-2".to_string()),
+        token: 0,
+    };
+
     vec![
-        ("inbox", inbox(inbox_view::sample_inbox())),
-        ("inbox-collapsed", inbox(collapsed)),
-        ("sync-error", inbox(inbox_view::failed_sync_inbox())),
-        ("inbox-empty", inbox(inbox_view::empty_inbox())),
-        ("link-prompt", inbox(link)),
-        ("plain-text", inbox(plain)),
-        ("text-mail", inbox(text_mail)),
+        ("inbox", inbox(inbox_view::sample_inbox()), Scroll::Top),
+        ("inbox-collapsed", inbox(collapsed), Scroll::Top),
+        (
+            "sync-error",
+            inbox(inbox_view::failed_sync_inbox()),
+            Scroll::Top,
+        ),
+        ("inbox-empty", inbox(inbox_view::empty_inbox()), Scroll::Top),
+        ("link-prompt", inbox(link), Scroll::Top),
+        ("plain-text", inbox(plain), Scroll::Top),
+        ("text-mail", inbox(text_mail), Scroll::Top),
+        ("long-mail-top", inbox(long_mail.clone()), Scroll::Top),
+        ("long-mail-bottom", inbox(long_mail), Scroll::Bottom),
         (
             "unavailable",
             AppView::Unavailable(Notice {
@@ -130,6 +173,7 @@ fn screens() -> Vec<(&'static str, AppView)> {
                     .to_string(),
                 detail: Some("kaap-cli account add --email <adresse> --host <serveur>".to_string()),
             }),
+            Scroll::Top,
         ),
     ]
 }
@@ -141,11 +185,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("usage: inbox_snapshot <output-dir>")?,
     );
     std::fs::create_dir_all(&out_dir)?;
-    for (name, view) in screens() {
+    for (name, view, scroll) in screens() {
         for (theme, suffix) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
             render(
                 theme,
                 view.clone(),
+                scroll,
                 &out_dir.join(format!("{name}-{suffix}.png")),
             )?;
         }

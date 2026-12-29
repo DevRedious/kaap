@@ -95,10 +95,60 @@ Une partie du message est retirée de la liste des pièces jointes seulement si 
 
 `kaap-desktop` n'appelle plus `dioxus_native::launch_cfg`. Le module `shell` assemble la même fenêtre avec les éléments publics de `dioxus-native` et `blitz-shell` (`DioxusDocument`, `DioxusNativeApplication`, `DioxusNativeWindowRenderer`, `WindowConfig`), en fournissant le verrou réseau et l'intercepteur de liens. Aucune version n'a changé.
 
-### Clavier
+### Clavier et focus
 
-- La fonction `autofocus` de `dioxus-native` est activée. À l'ouverture, le focus est sur le premier message, ou sur la recherche si la liste est vide.
-- Blitz n'a pas d'appel pour donner le focus. L'écran remonte donc l'élément visé avec `autofocus` quand le modèle le demande (`FocusRequest`). C'est ce qui permet la touche `/` vers la recherche, et de rendre le focus quand l'élément qui le portait disparaît (changement de page, fermeture de la boîte de dialogue).
+- La fonction `autofocus` de `dioxus-native` est activée. À l'ouverture, le focus est sur le premier message, ou sur la recherche si la liste est vide. Dans ce cas, les premiers messages qui arrivent le reprennent.
+- Blitz n'a pas d'appel pour donner le focus. L'écran remonte donc l'élément visé avec `autofocus` quand le modèle le demande (`FocusRequest`).
+- **Une demande de focus ne sert qu'une fois.** L'écran garde les clés sous lesquelles la recherche, la ligne visée et le bouton de la boîte de dialogue sont montés (`FocusKeys`). Une clé ne change que si une nouvelle demande nomme son élément. Un élément simplement redessiné, ou retiré puis remis (liste rechargée pendant une recherche), garde sa clé, ne porte pas `autofocus` et ne reprend donc jamais le focus. Avant ce changement, taper une lettre dans la recherche rechargeait la liste, et la ligne ouverte reprenait le focus à son retour.
+- **Un clic rend toujours le clavier.** Blitz retire le focus à chaque clic hors d'un champ de saisie, boutons compris, et une touche pressée sans focus est remise à la racine du document, au-dessus de l'écran : les raccourcis ne répondaient plus. La racine de l'écran émet donc `RestoreFocus` à chaque clic. L'état rend le focus à la boîte de dialogue si elle est ouverte, sinon à la ligne ouverte, et attend l'arrivée de la liste si elle est en cours de lecture.
+- La recherche se distingue : un clic dans son texte émet `SearchFocused` (le champ a déjà le focus et le curseur est à l'endroit du clic, rien n'est remonté), un clic sur ce qui est dessiné par-dessus (loupe, texte d'invite, capsule) émet `FocusSearch`.
+- Raccourcis : J, K, les flèches et `/` (avec ou sans Maj, pavé numérique compris), sauf pendant une saisie et quand la boîte de dialogue est ouverte. Le caractère `/` n'est pas écrit dans le champ.
+
+### Zone de lecture
+
+- La zone de lecture est une colonne flexible qui défile. Ses enfants ont `flex-shrink: 0` : sans cela, le cadre du mail, qui a `overflow: hidden`, rétrécissait à la hauteur restante et la suite du mail devenait inaccessible.
+- Le conteneur qui défile est remonté à chaque changement de message (clé égale à l'identifiant du message), parce que Blitz garde la position de défilement d'un conteneur réutilisé. « Afficher les images » et « Texte brut » gardent la position.
+
+### Réparation de la structure pour Blitz
+
+Blitz (`blitz-dom 0.2.4`) ne construit pas les boîtes anonymes que CSS prévoit autour des parties de tableau mal placées. `kaap_render::structure::repair` réécrit donc le fragment assaini. Chaque cas a été reproduit avec un mail fictif avant d'être corrigé.
+
+| Structure dans le mail | Ce que fait Blitz | Réparation |
+|---|---|---|
+| `<table style="display:block">`, ou `display` modifié sur `tr`, `td`, `tbody` | Les lignes n'ont plus de tableau : leurs nœuds de texte sont mis en page un par un, donc **masqués et écrits sur la sortie standard**. Une cellule passée en bloc est ignorée avec son contenu. | Les balises de tableau gardent leur affichage natif (sauf `display: none`). |
+| `display: table-row`, `table-row-group`, `table-header-group`, `table-footer-group`, `table-column` hors d'un tableau | Même fuite : texte masqué et écrit sur la sortie standard. | L'élément devient un bloc. |
+| Texte, bloc ou tableau posé directement dans un tableau CSS ou dans une ligne | Ignoré, jamais dessiné. | Enveloppé dans une cellule, et dans une ligne si besoin. |
+| `<caption>`, `display: table-caption` | Ignoré, jamais dessiné. | Affiché comme un bloc centré au-dessus du tableau. |
+| `display: contents` | Traitement incomplet (noté `TODO` dans Blitz). | La déclaration est retirée. |
+| `align="center"` sur `table` | Centre le contenu des cellules, pas le tableau. | Traduit en marges automatiques. |
+| `align` sur `div`, `p`, titres ; valeur en majuscules | L'attribut était retiré par l'assainissement, et Blitz ne lit que les minuscules. | Attribut autorisé et mis en minuscules. `<td align="center">` et `<center>` étaient déjà gérés. |
+
+Les espaces entre les parties d'un tableau sont retirés. Un texte non vide n'est jamais supprimé, et les espaces entre les mots sont conservés. Un test met en page chaque cas avec Blitz et vérifie que le texte y figure avec une taille non nulle. Un autre relance le binaire de test et vérifie que rien n'est écrit sur la sortie standard ni sur la sortie d'erreur, avec un témoin non réparé qui prouve que le test verrait la fuite.
+
+### Ce que Blitz écrit dans le terminal
+
+Relevé des `println!`, `eprintln!` et `dbg!` de `blitz-dom 0.2.4`, `blitz-html 0.2.0`, `blitz-shell 0.2.3` et `blitz-paint 0.2.1` atteignables depuis un mail.
+
+| Endroit | Ce qui est écrit | État |
+|---|---|---|
+| `layout/mod.rs`, nœud de texte mis en page seul | **Le texte du nœud** (`dbg!`) | Évité par la réparation ci-dessus pour les structures connues. Rien ne garantit qu'il n'en existe pas d'autre. |
+| `events/mouse.rs`, lien dont l'adresse ne se résout pas | **L'adresse du lien** | Évité : `kaap-render` ne garde un `href` que s'il est une adresse `http`, `https` ou `mailto` complète. |
+| `events/mouse.rs`, clic sur un lien sans adresse | **Les attributs de l'élément** (`title`, `style`) | Évité : un `<a>` sans `href` devient un `<span>`. |
+| `blitz-shell`, Alt+H puis clic | **Attributs et texte de l'élément cliqué** (`debug_log_node`) | **Non corrigé.** Raccourci de débogage codé en dur dans la fenêtre. Alt+T écrit l'arbre de mise en page, Alt+D dessine les boîtes. |
+| `blitz-html`, erreurs d'analyse | Un message fixe de `html5ever`, sans contenu | Sans risque. |
+| `layout/table.rs`, `document.rs` | Messages fixes | Sans risque. |
+| `layout/construct.rs`, SVG illisible | Le source du SVG | Hors d'atteinte d'un mail : `<svg>` n'est pas une balise autorisée. |
+| `node/element.rs`, propriété CSS inconnue | Le nom et la valeur de la propriété | Hors d'atteinte d'un mail : seulement pour les styles posés par l'interface. |
+
+Deux points restent ouverts, sans correctif possible de notre côté sans toucher à Blitz : la fuite du premier cas pour une structure non encore identifiée, et les raccourcis Alt+H et Alt+T. Pistes, par ordre de préférence : proposer en amont le retrait du `dbg!` et la mise des raccourcis de débogage derrière une option ; à défaut, épingler une copie corrigée par `[patch.crates-io]`, ce qui demande un accord puisque cela change la version de Blitz utilisée.
+
+### Sujets et noms venus d'IMAP
+
+- `imap-proto` rend le contenu d'une chaîne entre guillemets sans retirer les échappements `\"` et `\\`, et donne le même type à un littéral, qui n'est pas échappé. Les deux ne sont plus distinguables après l'analyse.
+- `unescape_imap_string` tranche sur le contenu : dans une chaîne entre guillemets, tout antislash est suivi de `"` ou `\`, tout guillemet est échappé, et il n'y a pas de saut de ligne. Des octets qui enfreignent une de ces règles viennent forcément d'un littéral et sont rendus tels quels.
+- Cas ambigu restant : un littéral dont le texte ne contient que des paires `\"` ou `\\` bien formées est lu comme une chaîne entre guillemets et perd un antislash par paire. Lire le sujet dans l'en-tête brut (`BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]`) lèverait l'ambiguïté.
+- S'applique au sujet, au nom, à la partie locale et au domaine des adresses.
+- Messages déjà en base : la migration 4 efface les curseurs de synchronisation. La synchronisation suivante relit toutes les enveloppes et met les résumés à jour sur place. Les corps déjà téléchargés sont conservés.
 
 ### Actions sur les messages
 
@@ -136,7 +186,11 @@ Aucune n'est proposée dans cette version. L'adaptateur IMAP sait appliquer une 
   - Le lancement maison devra suivre les évolutions de `dioxus-native`.
   - Une image distante bloquée laisse un espace vide, sans texte de remplacement.
   - Les images servies depuis le réseau local (messagerie interne d'entreprise) ne s'affichent pas. Aucun réglage ne lève ce refus dans cette version.
+  - La réparation de structure change la mise en page de quelques mails : un tableau en `display: block` reste un tableau, des cellules empilées par `display: block` restent côte à côte.
+  - La première synchronisation après la migration 4 relit toutes les enveloppes de la boîte.
 - **Suivi** :
+  - Proposer en amont le retrait des écritures de contenu dans le terminal (voir plus haut).
+  - Enregistrement des pièces jointes et mémorisation du choix « Afficher les images », dans une PR à part.
   - Implémenter `OutboxStore` en SQLite pour proposer « lu », « favori », « archiver » et « supprimer ».
   - Indexer le corps des messages téléchargés.
   - Relance automatique de la synchronisation après une erreur.

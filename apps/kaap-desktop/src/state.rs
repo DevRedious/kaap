@@ -177,6 +177,7 @@ impl AppState {
     pub fn link_requested(&mut self, url: String) {
         if let Self::Inbox(inbox) = self {
             inbox.link = Some(url);
+            inbox.refocus();
         }
     }
 
@@ -264,16 +265,38 @@ impl InboxState {
         }
     }
 
-    /// Gives keyboard focus to the open row, else the first row, else the search field.
+    /// Gives keyboard focus to the link confirmation if it is open, else to the
+    /// open row, else the first row, else the search field.
+    ///
+    /// While the list is being read there is no row to focus: the request is
+    /// kept for its arrival, so the focus does not land in the search field
+    /// in the meantime.
     fn refocus(&mut self) {
+        if self.link.is_some() {
+            self.focus = FocusRequest {
+                target: FocusTarget::Dialog,
+                token: self.focus.token.wrapping_add(1),
+            };
+            return;
+        }
+        if matches!(self.list, ListData::Loading) {
+            self.focus_on_arrival = true;
+            return;
+        }
         let rows = self.rows();
-        let target = self
+        let row = self
             .selected()
             .filter(|id| rows.iter().any(|row| row.id == *id))
-            .or_else(|| rows.first().map(|row| row.id))
-            .map_or(FocusTarget::Search, |id| FocusTarget::Row(id.to_string()));
+            .or_else(|| rows.first().map(|row| row.id));
+        // Nothing to browse yet (first synchronization, empty filter): the
+        // search field takes the focus for now, and the first rows to arrive
+        // will get it. A search without result is different: the reader is
+        // typing there and keeps the focus.
+        if row.is_none() && self.query.trim().is_empty() {
+            self.focus_on_arrival = true;
+        }
         self.focus = FocusRequest {
-            target,
+            target: row.map_or(FocusTarget::Search, |id| FocusTarget::Row(id.to_string())),
             token: self.focus.token.wrapping_add(1),
         };
     }
@@ -357,6 +380,9 @@ impl InboxState {
                     return Vec::new();
                 }
                 self.query = query;
+                // The reader is typing: the rows coming back must not take
+                // the focus away from the search field.
+                self.focus_on_arrival = false;
                 self.reload_list(0, Landing::Keep)
             }
             InboxAction::SetFilter(filter) => {
@@ -463,14 +489,19 @@ impl InboxState {
                 self.refocus();
                 Vec::new()
             }
+            InboxAction::SearchFocused => {
+                self.focus_on_arrival = false;
+                Vec::new()
+            }
             InboxAction::FocusSearch => {
+                self.focus_on_arrival = false;
                 self.focus = FocusRequest {
                     target: FocusTarget::Search,
                     token: self.focus.token.wrapping_add(1),
                 };
                 Vec::new()
             }
-            InboxAction::FocusList => {
+            InboxAction::RestoreFocus | InboxAction::FocusList => {
                 self.refocus();
                 Vec::new()
             }
@@ -749,6 +780,7 @@ fn header_view(summary: &MessageSummary, now: DateTime<FixedOffset>) -> MessageH
     let sender_name = display_name(&summary.from);
     let (date_primary, date_secondary) = header_dates(summary.received_at, now);
     MessageHeaderView {
+        key: summary.id.to_string(),
         subject: summary.subject.clone(),
         initials: initials(&sender_name),
         sender_name,

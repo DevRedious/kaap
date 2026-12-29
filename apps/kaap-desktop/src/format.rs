@@ -94,8 +94,12 @@ pub fn display_name(address: &MailAddress) -> String {
 }
 
 /// One or two uppercase letters standing for a name.
+///
+/// When the name is a mail address, only the part before `@` counts: the
+/// domain says nothing about the person.
 #[must_use]
 pub fn initials(name: &str) -> String {
+    let name = name.split_once('@').map_or(name, |(local, _)| local);
     let letters: String = name
         .split(|ch: char| !ch.is_alphanumeric())
         .filter_map(|word| word.chars().next())
@@ -186,7 +190,9 @@ mod tests {
         assert_eq!(display_name(&named), "Camille Roux");
         assert_eq!(display_name(&bare), "ci@example.org");
         assert_eq!(initials("Camille Roux"), "CR");
-        assert_eq!(initials("ci@example.org"), "CE");
+        assert_eq!(initials("ci@example.org"), "C");
+        assert_eq!(initials("camille.roux@example.org"), "CR");
+        assert_eq!(initials("@example.org"), "?");
         assert_eq!(initials("élodie"), "É");
         assert_eq!(initials(""), "?");
         assert_eq!(human_size(0), "0 o");

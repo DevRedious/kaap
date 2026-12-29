@@ -29,7 +29,7 @@ use kaap_ui::inbox::{
 use kaap_ui::theme::ThemeChoice;
 use keyboard_types::{Code, Key, Location, Modifiers};
 
-use crate::inbox_view::{MAIL_LINK, REMOTE_IMAGE};
+use crate::inbox_view::{LONG_MAIL_END, MAIL_LINK, REMOTE_IMAGE};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -122,6 +122,18 @@ fn Harness(initial: InboxView, log: ActionLog) -> Element {
                         InboxAction::ShowRemoteContent => {
                             state.reading = inbox_view::html_reading(true, false);
                         }
+                        InboxAction::OpenMessage(_) => {
+                            // Another message than the one being read.
+                            let reading_log = matches!(
+                                &state.reading,
+                                ReadingView::Ready(message) if message.header.subject.contains("build")
+                            );
+                            state.reading = if reading_log {
+                                inbox_view::long_html_reading()
+                            } else {
+                                inbox_view::long_text_reading()
+                            };
+                        }
                         InboxAction::TogglePlainText => {
                             state.reading = inbox_view::html_reading(false, true);
                         }
@@ -137,6 +149,14 @@ fn Harness(initial: InboxView, log: ActionLog) -> Element {
                                 target: FocusTarget::Row("message-1".to_string()),
                                 token,
                             };
+                        }
+                        InboxAction::RestoreFocus => {
+                            let target = if state.link_prompt.is_some() {
+                                FocusTarget::Dialog
+                            } else {
+                                FocusTarget::Row("message-0".to_string())
+                            };
+                            state.focus = FocusRequest { target, token };
                         }
                         InboxAction::CancelLink | InboxAction::ConfirmLink => {
                             state.link_prompt = None;
@@ -248,11 +268,22 @@ impl Screen {
     }
 
     fn key(&mut self, key: Key, code: Code, text: Option<&str>) {
+        self.key_with(key, code, Modifiers::empty(), Location::Standard, text);
+    }
+
+    fn key_with(
+        &mut self,
+        key: Key,
+        code: Code,
+        modifiers: Modifiers,
+        location: Location,
+        text: Option<&str>,
+    ) {
         self.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
             key,
             code,
-            modifiers: Modifiers::empty(),
-            location: Location::Standard,
+            modifiers,
+            location,
             is_auto_repeating: false,
             is_composing: false,
             state: KeyState::Pressed,
@@ -300,9 +331,48 @@ impl Screen {
         Ok([left, top, size.width, size.height])
     }
 
+    /// Turns the mouse wheel over the point `(x, y)`, the way the window does:
+    /// the node under the pointer scrolls, then its ancestors.
+    fn wheel(&mut self, x: f32, y: f32, lines: f64) -> bool {
+        self.doc
+            .handle_ui_event(UiEvent::MouseMove(BlitzMouseButtonEvent {
+                x,
+                y,
+                button: MouseEventButton::Main,
+                buttons: MouseEventButtons::None,
+                mods: Modifiers::empty(),
+            }));
+        let Some(hovered) = self.doc.inner.get_hover_node_id() else {
+            return false;
+        };
+        let changed = self
+            .doc
+            .inner
+            .scroll_node_by_has_changed(hovered, 0.0, lines * 20.0);
+        self.settle();
+        changed
+    }
+
+    /// How far a scrolling node is from its top.
+    fn scrolled(&self, node_id: usize) -> Result<f64, String> {
+        Ok(self
+            .doc
+            .inner
+            .get_node(node_id)
+            .ok_or("missing node")?
+            .scroll_offset
+            .y)
+    }
+
     fn point_on(&self, node_id: usize) -> Result<(f32, f32), String> {
-        for y in (0..900_u16).step_by(3) {
-            for x in (0..1440_u16).step_by(5) {
+        let viewport = self.doc.inner.viewport().window_size;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "window sizes used by the tests fit in 16 bits"
+        )]
+        let (width, height) = (viewport.0 as u16, viewport.1 as u16);
+        for y in (0..height).step_by(3) {
+            for x in (0..width).step_by(5) {
                 let (x, y) = (f32::from(x), f32::from(y));
                 if let Some(hit) = self.doc.inner.hit(x, y)
                     && self.is_inside(hit.node_id, node_id)
@@ -437,10 +507,19 @@ fn a_clicked_link_is_reported_with_its_real_address() -> TestResult {
     Ok(())
 }
 
+/// Focus request of a state whose link confirmation just opened.
+fn dialog_focus() -> FocusRequest {
+    FocusRequest {
+        target: FocusTarget::Dialog,
+        token: 1,
+    }
+}
+
 #[test]
 fn the_link_dialog_shows_the_address_and_cancels_by_default() -> TestResult {
     let mut view = inbox_view::sample_inbox();
     view.link_prompt = Some(LinkPromptView::new("example.org", MAIL_LINK));
+    view.focus = dialog_focus();
     let mut screen = Screen::new(view);
     screen.settle();
 
@@ -466,6 +545,7 @@ fn the_link_dialog_shows_the_address_and_cancels_by_default() -> TestResult {
 
     let mut view = inbox_view::sample_inbox();
     view.link_prompt = Some(LinkPromptView::new("example.org", MAIL_LINK));
+    view.focus = dialog_focus();
     let mut screen = Screen::new(view);
     screen.settle();
     let open = screen.button_named("Ouvrir dans le navigateur")?;
@@ -488,6 +568,7 @@ fn the_link_dialog_warns_about_misleading_links() -> TestResult {
             LinkWarning::Punycode,
         ],
     });
+    view.focus = dialog_focus();
     let mut screen = Screen::sized(view, 1024, 640);
     screen.settle();
 
@@ -562,6 +643,200 @@ fn a_row_without_preview_keeps_no_empty_line() -> TestResult {
     assert!((screen.frame(rows[0])?[3] - 59.0).abs() < 0.01);
     assert!((screen.frame(rows[1])?[3] - 79.0).abs() < 0.01);
     assert!(screen.text(rows[1]).contains("First words of the body"));
+    Ok(())
+}
+
+/// Scrolls the reading pane to its end with the wheel, pointer over the mail.
+fn wheel_to_the_end(screen: &mut Screen, x: f32, y: f32) {
+    for _ in 0..500 {
+        if !screen.wheel(x, y, -3.0) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_long_mail_keeps_its_height_and_the_pane_scrolls_to_its_end() -> TestResult {
+    for (width, height) in [(1440_u16, 900_u16), (1024, 640)] {
+        for (kind, reading) in [
+            ("html", inbox_view::long_html_reading()),
+            ("text", inbox_view::long_text_reading()),
+        ] {
+            let context = format!("{kind} mail in {width}x{height}");
+            let mut view = inbox_view::sample_inbox();
+            view.reading = reading;
+            let mut screen = Screen::sized(view, u32::from(width), u32::from(height));
+            screen.settle();
+            let window_height = f32::from(height);
+
+            // The frame of the mail is as tall as its content, far taller than
+            // the window: nothing is squeezed nor cut inside it.
+            let mail = screen.one(".k-mail")?;
+            let [_, mail_top, _, mail_height] = screen.frame(mail)?;
+            let node = screen.doc.inner.get_node(mail).ok_or("missing mail")?;
+            assert!(
+                mail_height > 1.5 * window_height,
+                "{context}: {mail_height}"
+            );
+            assert!(
+                node.final_layout.content_size.height <= mail_height + 1.0,
+                "{context}: content {} in a frame of {mail_height}",
+                node.final_layout.content_size.height
+            );
+            assert!(screen.text(mail).contains(LONG_MAIL_END), "{context}");
+
+            // The attachments come after the mail, below the window for now.
+            let attachment = screen.one(".k-attachment")?;
+            let [_, attachment_top, _, attachment_height] = screen.frame(attachment)?;
+            assert!(attachment_top >= mail_top + mail_height, "{context}");
+            assert!(attachment_top > window_height, "{context}");
+
+            // The wheel works with the pointer over the mail itself.
+            let pane = screen.one(".k-reading__scroll")?;
+            assert!(screen.scrolled(pane)?.abs() < f64::EPSILON, "{context}");
+            let (x, y) = screen.point_on(mail)?;
+            assert!(screen.wheel(x, y, -3.0), "{context}: the wheel did nothing");
+            assert!((screen.scrolled(pane)? - 60.0).abs() < 0.5, "{context}");
+
+            // At the end, the last line and the attachment are in the window
+            // and under the pointer.
+            wheel_to_the_end(&mut screen, x, y);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a scroll position of a few thousand pixels"
+            )]
+            let offset = screen.scrolled(pane)? as f32;
+            let mail_bottom = mail_top + mail_height - offset;
+            assert!(
+                mail_bottom > 0.0 && mail_bottom <= window_height,
+                "{context}: the mail ends at {mail_bottom}"
+            );
+            let attachment_bottom = attachment_top + attachment_height - offset;
+            assert!(
+                attachment_bottom <= window_height,
+                "{context}: the attachment ends at {attachment_bottom}"
+            );
+            let (hit_x, hit_y) = screen.point_on(attachment)?;
+            assert!(
+                hit_y < window_height && hit_x < f32::from(width),
+                "{context}"
+            );
+
+            // Opening another mail starts from its first line.
+            let subject_before = screen.text(screen.one(".k-reading__subject")?);
+            let row = screen.select(".k-message")?[1];
+            screen.press(row);
+            let pane = screen.one(".k-reading__scroll")?;
+            assert!(screen.scrolled(pane)?.abs() < f64::EPSILON, "{context}");
+            let subject = screen.one(".k-reading__subject")?;
+            assert_ne!(screen.text(subject), subject_before, "{context}");
+            let [_, subject_top, _, _] = screen.frame(subject)?;
+            assert!(
+                subject_top > 0.0 && subject_top < window_height,
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shortcuts_work_wherever_the_reader_clicked() -> TestResult {
+    // Places that take no keyboard focus by themselves.
+    for selector in [
+        ".k-mail__html p",
+        ".k-reading__subject",
+        ".k-sidebar__heading",
+        ".k-list__range",
+        ".k-attachment",
+    ] {
+        let mut screen = Screen::new(inbox_view::sample_inbox());
+        screen.settle();
+        let (x, y) = screen.point_on(screen.one(selector)?)?;
+        screen.click_at(x, y);
+        assert_eq!(
+            screen.log.take(),
+            vec![InboxAction::RestoreFocus],
+            "click on {selector}"
+        );
+        assert!(
+            screen.focused_class().contains("k-message"),
+            "after a click on {selector}, focus is on \"{}\"",
+            screen.focused_class()
+        );
+
+        screen.letter("j", Code::KeyJ);
+        screen.key(Key::ArrowUp, Code::ArrowUp, None);
+        // AZERTY: "/" is typed with Shift.
+        screen.key_with(
+            Key::Character("/".to_string()),
+            Code::Period,
+            Modifiers::SHIFT,
+            Location::Standard,
+            Some("/"),
+        );
+        assert_eq!(
+            screen.log.take(),
+            vec![
+                InboxAction::SelectNext,
+                InboxAction::SelectPrevious,
+                InboxAction::FocusSearch,
+            ],
+            "keys after a click on {selector}"
+        );
+        // The search field has focus and the "/" was not typed in it.
+        assert!(screen.focused_class().contains("k-search__input"));
+        let input = screen.focused().ok_or("no focus")?;
+        assert_eq!(screen.attr(input, "value").as_deref(), Some(""));
+    }
+
+    // The "/" of the numeric keypad does the same.
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+    screen.key_with(
+        Key::Character("/".to_string()),
+        Code::NumpadDivide,
+        Modifiers::empty(),
+        Location::Numpad,
+        Some("/"),
+    );
+    assert_eq!(screen.log.take(), vec![InboxAction::FocusSearch]);
+    assert!(screen.focused_class().contains("k-search__input"));
+    Ok(())
+}
+
+#[test]
+fn a_focus_request_is_served_once() -> TestResult {
+    let mut screen = Screen::new(inbox_view::sample_inbox());
+    screen.settle();
+    assert!(screen.focused_class().contains("k-message"));
+
+    // The reader clicks in the search field: the row that was asked to take
+    // focus earlier must not take it back when the screen is drawn again.
+    let input = screen.one(".k-search__input")?;
+    let [left, top, width, height] = screen.frame(input)?;
+    screen.click_at(left + width - 80.0, top + height / 2.0);
+    assert_eq!(screen.log.take(), vec![InboxAction::SearchFocused]);
+    assert_eq!(screen.focused(), Some(input));
+
+    for (letter, code) in [("g", Code::KeyG), ("o", Code::KeyO)] {
+        screen.letter(letter, code);
+        assert_eq!(screen.focused(), Some(input), "after typing {letter}");
+    }
+    assert_eq!(
+        screen.log.take(),
+        vec![
+            InboxAction::SetQuery("g".to_string()),
+            InboxAction::SetQuery("go".to_string()),
+        ]
+    );
+
+    // A click on what is drawn over the field asks for the field itself.
+    let shortcut = screen.one(".k-search__shortcut")?;
+    let (x, y) = screen.point_on(shortcut)?;
+    screen.click_at(x, y);
+    assert_eq!(screen.log.take(), vec![InboxAction::FocusSearch]);
+    assert!(screen.focused_class().contains("k-search__input"));
     Ok(())
 }
 

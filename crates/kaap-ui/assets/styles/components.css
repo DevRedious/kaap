@@ -1746,6 +1746,12 @@ main {
   overflow-y: auto;
 }
 
+/* Children keep their full height: the pane scrolls, a long mail is never
+ * squeezed into what is left of the window. */
+.k-reading__scroll > * {
+  flex-shrink: 0;
+}
+
 .k-reading__subject {
   margin: 0;
   color: var(--kaap-text-primary);

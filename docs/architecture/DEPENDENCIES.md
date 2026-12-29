@@ -25,6 +25,7 @@ Sur `crates.io`, la branche stable `0.7.10` de `dioxus` (feature `native`) dépe
 |---|---|---|---|---|
 | `mail-parser` | `1.0.6` | `Apache-2.0 OR MIT` | Parsing RFC 5322 et MIME (`text/html`, `cid:`) | Rapide, décodage paresseux, stable `1.x` |
 | `ammonia` | `4.2.7` | `MIT OR Apache-2.0` | Assainissement HTML et `style="..."` | Liste blanche stricte basée sur `html5ever`, supporte `filter_style_properties` |
+| `html5ever` | `0.40.1` | `MIT OR Apache-2.0` | Mesure de ce que l'analyseur HTML construit, avant de le construire (`kaap-render`, ADR-0015) | Déjà verrouillé par `ammonia` : même analyseur, aucune nouvelle crate |
 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | Encodage des pièces `cid:` en `data:` URI (`kaap-render`) et des polices embarquées (`kaap-ui`) | Standard Rust éprouvé |
 | `data-url` | `0.3.2` | `MIT OR Apache-2.0` | Décodage des `data:` URI dans `LocalOnlyNetProvider` | Déjà aligné sur Servo/`blitz-traits` |
 | `rusqlite` (`bundled-sqlcipher-vendored-openssl`) | `0.44.0` | `MIT` (SQLCipher BSD-style) | Persistance locale SQLite, FTS5 et chiffrement | Chiffrement complet incluant l'index FTS5 (ADR-0004) |

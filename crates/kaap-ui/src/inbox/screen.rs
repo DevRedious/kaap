@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use kaap_render::HtmlRefusal;
 
 use super::{
     AppView, EmptyReason, FocusRequest, FocusTarget, FolderView, InboxAction, InboxLabels,
@@ -626,44 +627,85 @@ fn MessageHeader(header: MessageHeaderView, labels: InboxLabels) -> Element {
     }
 }
 
+// Keys of the parts of an open message: a part keeps its identity when the
+// parts around it come and go.
+const PART_HEADER: &str = "header";
+const PART_REMOTE: &str = "remote";
+const PART_TEXT: &str = "text";
+const PART_HTML: &str = "html";
+const PART_ATTACHMENTS: &str = "attachments";
+
+/// One-line note above the body of a message.
+fn notice(key: &'static str, text: &'static str) -> Element {
+    rsx! {
+        Callout { key: "{key}", text: text.to_string(), icon: IconName::FileText }
+    }
+}
+
 #[component]
 fn OpenMessage(
     message: MessageView,
     labels: InboxLabels,
     onaction: EventHandler<InboxAction>,
 ) -> Element {
-    rsx! {
-        MessageHeader { header: message.header.clone(), labels }
-        match message.remote {
-            RemoteContent::None => rsx! {},
-            RemoteContent::Blocked => rsx! {
-                Callout { text: labels.remote_blocked.to_string(), icon: IconName::Image,
-                    LinkButton {
-                        label: labels.show_images.to_string(),
-                        tone: LinkTone::Accent,
-                        onpress: move |()| onaction.call(InboxAction::ShowRemoteContent),
-                    }
+    // Only the parts that exist are handed to the document. An empty slot
+    // would still be a child of the pane, with the gap that goes around one.
+    let mut parts: Vec<Element> = vec![rsx! {
+        MessageHeader { key: "{PART_HEADER}", header: message.header.clone(), labels }
+    }];
+    match message.remote {
+        RemoteContent::None => {}
+        RemoteContent::Blocked => parts.push(rsx! {
+            Callout { key: "{PART_REMOTE}", text: labels.remote_blocked.to_string(), icon: IconName::Image,
+                LinkButton {
+                    label: labels.show_images.to_string(),
+                    tone: LinkTone::Accent,
+                    onpress: move |()| onaction.call(InboxAction::ShowRemoteContent),
                 }
-            },
-            RemoteContent::Shown => rsx! {
-                Callout { text: labels.remote_shown.to_string(), icon: IconName::Image }
-            },
+            }
+        }),
+        RemoteContent::Shown => parts.push(rsx! {
+            Callout { key: "{PART_REMOTE}", text: labels.remote_shown.to_string(), icon: IconName::Image }
+        }),
+    }
+    match message.body.html_refusal() {
+        None => {}
+        Some(HtmlRefusal::TooLarge) => parts.push(notice("refusal", labels.html_too_large)),
+        Some(HtmlRefusal::TooComplex) => parts.push(notice("refusal", labels.html_too_complex)),
+    }
+    if message.body.shows_text() {
+        if message.body.text_truncated() {
+            parts.push(notice("truncated", labels.text_truncated));
         }
-        if message.body.shows_text() {
-            pre { class: "k-mail k-mail--text", aria_label: "{labels.body}", "{message.body.text()}" }
-        } else {
-            // The fragment comes from `kaap-render`: no style sheet, no class,
-            // no identifier, and no remote address unless the reader allowed it.
-            div { class: "k-mail k-mail--paper", "data-theme": "light",
+        // One block per stretch of text: the document engine lays out a long
+        // text in a time that grows with the square of its length.
+        parts.push(rsx! {
+            div { key: "{PART_TEXT}", class: "k-mail k-mail--text", aria_label: "{labels.body}",
+                for (index, block) in message.body.text_blocks().into_iter().enumerate() {
+                    div { key: "{index}", class: "k-mail__block", "{block}" }
+                }
+            }
+        });
+    } else {
+        // The fragment comes from `kaap-render`: no style sheet, no class,
+        // no identifier, and no remote address unless the reader allowed it.
+        parts.push(rsx! {
+            div { key: "{PART_HTML}", class: "k-mail k-mail--paper", "data-theme": "light",
                 div {
                     class: "k-mail__html",
                     aria_label: "{labels.body}",
                     dangerous_inner_html: "{message.body.html()}",
                 }
             }
-        }
-        if !message.attachments.is_empty() {
-            div { class: "k-attachments", role: "list", aria_label: "{labels.attachments}",
+        });
+    }
+    if !message.attachments.is_empty() {
+        parts.push(rsx! {
+            div {
+                key: "{PART_ATTACHMENTS}",
+                class: "k-attachments",
+                role: "list",
+                aria_label: "{labels.attachments}",
                 for attachment in message.attachments {
                     div { class: "k-attachment", role: "listitem",
                         Icon { name: IconName::Paperclip, color: Token::TextSecondary, size: 18 }
@@ -674,7 +716,10 @@ fn OpenMessage(
                     }
                 }
             }
-        }
+        });
+    }
+    rsx! {
+        {parts.into_iter()}
     }
 }
 

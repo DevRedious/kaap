@@ -2,13 +2,13 @@
 //!
 //! Role:
 //! Implements the email rendering pipeline:
-//! `mail-parser` -> `cid:` to `data:` resolution -> DOM and `cssparser`
-//! sanitization -> Blitz normalization -> embedded fallback font registration
+//! `mail-parser` -> `cid:` to `data:` resolution -> limits ([`limits`]) -> DOM
+//! and `cssparser` sanitization -> Blitz normalization -> embedded fallback font registration
 //! (`Arimo`, `Tinos`, `Cousine` in `Apache-2.0`) -> `HtmlDocument::from_html`.
 //! Blocks all remote network requests by default via [`LocalOnlyNetProvider`].
 //!
 //! Allowed dependencies:
-//! `kaap-domain`, `mail-parser`, `ammonia`, `cssparser`, `base64`, `data-url`,
+//! `kaap-domain`, `mail-parser`, `ammonia`, `html5ever`, `cssparser`, `base64`, `data-url`,
 //! `blitz-dom`, `blitz-html`, `blitz-traits`, `parley`, `thiserror`, `tracing`.
 //!
 //! Forbidden imports:
@@ -16,6 +16,8 @@
 //! `dioxus-native`, `blitz-shell`), storage (`kaap-store`, `rusqlite`),
 //! or secret store (`kaap-secrets`, `keyring`).
 
+pub mod limits;
+mod shape;
 mod structure;
 
 use std::collections::{HashMap, HashSet};
@@ -196,26 +198,21 @@ pub fn prepare_eml(raw_eml: &[u8], allow_remote: bool) -> Result<PreparedMail, R
         .html_body()
         .any(|part| matches!(part.kind(), PartKind::Html));
 
-    let raw_html = if had_html_body {
-        let mut combined = String::new();
-        for part in message.html_body() {
-            if matches!(part.kind(), PartKind::Html)
-                && let Some(text) = part.text()
-            {
-                combined.push_str(&text);
-            }
-        }
-        replace_cid_uris(&combined, &cid_map)
-    } else if let Some(text) = message.body_text(0) {
+    // A message beyond the limits is shown as plain text, like a message
+    // without an HTML part.
+    let formatted = combined_html(&message)
+        .ok()
+        .map(|combined| replace_cid_uris(&combined, &cid_map))
+        .and_then(|html| sanitize_document(&html, allow_remote));
+    let sanitized = formatted.unwrap_or_else(|| {
+        let (text, _) = limited_plain_text(&message);
         let escaped = escape_html(&text);
-        format!(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre style=\"white-space:pre-wrap;font-family:monospace;\">{escaped}</pre></body></html>"
+        sanitize_document(
+            &format!("<pre style=\"white-space:pre-wrap;font-family:monospace;\">{escaped}</pre>"),
+            allow_remote,
         )
-    } else {
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body></body></html>".to_string()
-    };
-
-    let sanitized = sanitize_html_and_css(&raw_html, allow_remote);
+        .unwrap_or_else(|| empty_document(""))
+    });
     let normalized = normalize_for_blitz(&sanitized);
 
     Ok(PreparedMail {
@@ -254,6 +251,22 @@ pub struct EmbeddedMail {
     pub attachments: Vec<AttachmentInfo>,
     /// Links of the HTML body, with the text each one shows.
     pub links: Vec<LinkInfo>,
+    /// Why the HTML body is withheld, when it is beyond the [`limits`].
+    /// `html` is then empty and the plain text is the only version.
+    pub html_refusal: Option<HtmlRefusal>,
+    /// Whether `plain_text` was cut at [`limits::MAX_PLAIN_TEXT_BYTES`].
+    pub plain_text_truncated: bool,
+}
+
+/// Why the HTML body of a message is not displayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HtmlRefusal {
+    /// The HTML part is larger than [`limits::MAX_HTML_BYTES`].
+    TooLarge,
+    /// The HTML part holds more elements than [`limits::MAX_ELEMENTS`], more
+    /// text than Blitz lays out in a reasonable time, or is nested deeper
+    /// than what flattening can bring back under [`limits::MAX_DEPTH`].
+    TooComplex,
 }
 
 /// Link found in a prepared message.
@@ -288,27 +301,21 @@ pub fn prepare_eml_embedded(
     let had_html_body = message
         .html_body()
         .any(|part| matches!(part.kind(), PartKind::Html));
-    let plain_text = message
-        .body_text(0)
-        .map_or_default(|text| text.replace("\r\n", "\n"));
+    let (plain_text, plain_text_truncated) = limited_plain_text(&message);
 
     let cid_map = build_cid_map(&message);
-    let fragment = if had_html_body {
-        let mut combined = String::new();
-        for part in message.html_body() {
-            if matches!(part.kind(), PartKind::Html)
-                && let Some(text) = part.text()
-            {
-                combined.push_str(&text);
-            }
-        }
-        let resolved = replace_cid_uris(&combined, &cid_map);
-        let mut fragment = sanitize_fragment(&resolved, allow_remote);
-        fragment.html = normalize_for_blitz(&fragment.html);
-        fragment
+    let prepared = if had_html_body {
+        combined_html(&message).and_then(|combined| {
+            let resolved = replace_cid_uris(&combined, &cid_map);
+            let mut fragment = sanitize_fragment(&resolved, allow_remote)?;
+            fragment.html = normalize_for_blitz(&fragment.html);
+            Ok(fragment)
+        })
     } else {
-        Fragment::default()
+        Ok(Fragment::default())
     };
+    let html_refusal = prepared.as_ref().err().copied();
+    let fragment = prepared.unwrap_or_default();
 
     let attachments = message
         .attachments()
@@ -332,7 +339,38 @@ pub fn prepare_eml_embedded(
         remote_resources: fragment.remote,
         attachments,
         links,
+        html_refusal,
+        plain_text_truncated,
     })
+}
+
+/// The HTML parts of a message, one after the other.
+fn combined_html(message: &Message<'_>) -> Result<String, HtmlRefusal> {
+    let mut combined = String::new();
+    for part in message.html_body() {
+        if matches!(part.kind(), PartKind::Html)
+            && let Some(text) = part.text()
+        {
+            if combined.len() + text.len() > limits::MAX_HTML_BYTES {
+                return Err(HtmlRefusal::TooLarge);
+            }
+            combined.push_str(&text);
+        }
+    }
+    Ok(combined)
+}
+
+/// The plain text of a message, cut at [`limits::MAX_PLAIN_TEXT_BYTES`], and
+/// whether it was cut.
+fn limited_plain_text(message: &Message<'_>) -> (String, bool) {
+    let Some(text) = message.body_text(0) else {
+        return (String::new(), false);
+    };
+    let mut end = text.len().min(limits::MAX_PLAIN_TEXT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].replace("\r\n", "\n"), end < text.len())
 }
 
 /// Whether `part` is an image that the sanitized HTML body really displays.
@@ -344,7 +382,7 @@ pub fn prepare_eml_embedded(
 fn is_displayed_inline_image(
     part: &MessagePart<'_>,
     cid_map: &HashMap<String, String>,
-    displayed: &[String],
+    displayed: &HashSet<String>,
 ) -> bool {
     let is_image = part
         .content_type()
@@ -358,9 +396,21 @@ fn is_displayed_inline_image(
     else {
         return false;
     };
-    displayed
-        .iter()
-        .any(|value| value.contains(data_uri.as_str()))
+    displayed.contains(data_uri.as_str())
+}
+
+/// Adds to `drawn` the `data:` addresses found in an attribute value: the
+/// whole value of an image source, or the addresses of a style.
+fn note_data_addresses(value: &str, drawn: &mut HashSet<String>) {
+    let mut rest = value;
+    while let Some(start) = find_ascii_case_insensitive(rest, "data:") {
+        let address = &rest[start..];
+        let end = address
+            .find(['"', '\'', ')', ' ', '\t', '\r', '\n'])
+            .unwrap_or(address.len());
+        drawn.insert(address[..end].to_string());
+        rest = &address[end..];
+    }
 }
 
 /// Sanitized fragment with what the caller needs to know about it.
@@ -369,8 +419,8 @@ struct Fragment {
     html: String,
     /// Number of remote resources referenced, allowed or not.
     remote: usize,
-    /// Attribute values through which the document draws a `data:` image.
-    displayed: Vec<String>,
+    /// `data:` addresses of the images the document draws.
+    displayed: HashSet<String>,
 }
 
 /// Sanitizes HTML into a fragment without `<style>` blocks, `class` or `id`,
@@ -378,17 +428,31 @@ struct Fragment {
 ///
 /// Remote resources are counted whether or not they are allowed, so the caller
 /// can tell the reader that something was blocked.
+///
+/// The fragment is empty when the input is beyond the [`limits`].
 #[must_use]
 pub fn sanitize_html_fragment(input: &str, allow_remote: bool) -> (String, usize) {
-    let fragment = sanitize_fragment(input, allow_remote);
+    let fragment = sanitize_fragment(input, allow_remote).unwrap_or_default();
     (fragment.html, fragment.remote)
 }
 
-fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
+fn sanitize_fragment(input: &str, allow_remote: bool) -> Result<Fragment, HtmlRefusal> {
+    if input.len() > limits::MAX_HTML_BYTES + limits::MAX_INLINED_BYTES {
+        return Err(HtmlRefusal::TooLarge);
+    }
     let (without_styles, _dropped_styles) = extract_style_blocks(input);
+    // What the parser of the sanitizer would build, before it builds it: a
+    // short fragment can make it build millions of elements.
+    shape::measure(
+        &without_styles,
+        limits::MAX_RAW_ELEMENTS,
+        limits::MAX_RAW_DEPTH,
+    )
+    .ok_or(HtmlRefusal::TooComplex)?;
+
     let remote = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&remote);
-    let displayed = Arc::new(Mutex::new(Vec::new()));
+    let displayed = Arc::new(Mutex::new(HashSet::new()));
     let drawn = Arc::clone(&displayed);
     let url_schemes: HashSet<&str> = ["http", "https", "mailto", "data"].into_iter().collect();
 
@@ -402,7 +466,7 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
         .attribute_filter(move |element, attribute, value| {
             let note_drawn = |text: &str| {
                 if let Ok(mut values) = drawn.lock() {
-                    values.push(text.to_string());
+                    note_data_addresses(text, &mut values);
                 }
             };
             match (element, attribute) {
@@ -423,6 +487,9 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
                 // web or mail address is of any use there. Anything else is
                 // dropped, and the link becomes plain text.
                 ("a", "href") => is_followable_link(value).then(|| value.into()),
+                // The sanitizer reads nested functions with one call per
+                // level: a style nested too deep never reaches it.
+                (_, "style") if css_nested_too_deep(value) => None,
                 (_, "style") => {
                     let remote_urls = count_remote_css_urls(value);
                     let kept = if remote_urls == 0 {
@@ -442,14 +509,65 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Fragment {
         .clean(&without_styles)
         .to_string();
 
+    // Blitz does not repair misplaced table parts: do it here, or their
+    // text would be hidden and printed on standard output. Levels beyond
+    // `MAX_DEPTH` are flattened on the way.
+    let repaired = structure::repair(&html);
+    if repaired.elements > limits::MAX_ELEMENTS
+        || repaired.text_bytes > limits::MAX_HTML_TEXT_BYTES
+        || repaired.longest_run > limits::MAX_TEXT_RUN_BYTES
+    {
+        return Err(HtmlRefusal::TooComplex);
+    }
+    // Blitz reads the fragment with an HTML parser of its own, which may
+    // again build more than what is written. Measure what it will build.
+    shape::measure(
+        &repaired.html,
+        limits::MAX_ELEMENTS + shape::OWN_ELEMENTS,
+        limits::MAX_PARSED_DEPTH,
+    )
+    .ok_or(HtmlRefusal::TooComplex)?;
+
     let displayed = displayed.lock().map_or_default(|values| values.clone());
-    Fragment {
-        // Blitz does not repair misplaced table parts: do it here, or their
-        // text would be hidden and printed on standard output.
-        html: structure::repair(&html),
+    Ok(Fragment {
+        html: repaired.html,
         remote: remote.load(Ordering::Relaxed),
         displayed,
+    })
+}
+
+/// Whether a style nests parentheses, brackets and braces deeper than
+/// [`limits::MAX_CSS_NESTING`], read the way a CSS parser reads them.
+pub(crate) fn css_nested_too_deep(css: &str) -> bool {
+    fn too_deep(parser: &mut Parser<'_, '_>, levels_left: usize) -> bool {
+        let mut deeper = false;
+        while let Ok(token) = parser.next_including_whitespace_and_comments() {
+            if matches!(
+                token,
+                Token::Function(_)
+                    | Token::ParenthesisBlock
+                    | Token::SquareBracketBlock
+                    | Token::CurlyBracketBlock
+            ) {
+                if levels_left == 0 {
+                    return true;
+                }
+                // Leaving the block unread is fine: the parser skips the rest
+                // of it without a call per level.
+                let _ =
+                    parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
+                        deeper = too_deep(inner, levels_left - 1);
+                        Ok(())
+                    });
+                if deeper {
+                    return true;
+                }
+            }
+        }
+        false
     }
+    let mut input = ParserInput::new(css);
+    too_deep(&mut Parser::new(&mut input), limits::MAX_CSS_NESTING)
 }
 
 /// Lists the links of a sanitized fragment with the text each one shows.
@@ -729,9 +847,26 @@ fn allowed_tag_attributes() -> HashMap<&'static str, HashSet<&'static str>> {
 }
 
 /// Sanitizes HTML structure with `ammonia` and filters `<style>` blocks with `cssparser`.
+///
+/// The document is empty when the input is beyond the [`limits`].
 #[must_use]
 pub fn sanitize_html_and_css(input: &str, allow_remote: bool) -> String {
+    sanitize_document(input, allow_remote).unwrap_or_else(|| empty_document(""))
+}
+
+fn empty_document(body: &str) -> String {
+    format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{body}</body></html>")
+}
+
+/// Sanitizes a whole document, or returns nothing when it is beyond the
+/// [`limits`]. Nothing is flattened here: a document nested deeper than
+/// [`limits::MAX_DEPTH`] is refused.
+fn sanitize_document(input: &str, allow_remote: bool) -> Option<String> {
+    if input.len() > limits::MAX_HTML_BYTES + limits::MAX_INLINED_BYTES {
+        return None;
+    }
     let (without_styles, extracted_styles) = extract_style_blocks(input);
+    shape::measure(&without_styles, limits::MAX_RAW_ELEMENTS, limits::MAX_DEPTH)?;
     let filtered_styles: Vec<String> = extracted_styles
         .into_iter()
         .map(|css| sanitize_css_stylesheet(&css, allow_remote))
@@ -746,19 +881,25 @@ pub fn sanitize_html_and_css(input: &str, allow_remote: bool) -> String {
         .generic_attributes(HashSet::from(["class", "id", "style", "dir", "lang"]))
         .filter_style_properties(allowed_style_properties())
         .url_schemes(url_schemes)
+        .attribute_filter(|_element, attribute, value| {
+            (attribute != "style" || !css_nested_too_deep(value)).then(|| value.into())
+        })
         .clean(&without_styles)
         .to_string();
+    shape::measure(
+        &cleaned_body,
+        limits::MAX_ELEMENTS + shape::OWN_ELEMENTS,
+        limits::MAX_DEPTH,
+    )?;
 
-    if filtered_styles.is_empty() {
-        format!(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{cleaned_body}</body></html>"
-        )
+    Some(if filtered_styles.is_empty() {
+        empty_document(&cleaned_body)
     } else {
         let joined = filtered_styles.join("\n");
         format!(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{joined}</style></head><body>{cleaned_body}</body></html>"
         )
-    }
+    })
 }
 
 /// Filters `<style>` CSS content using `cssparser`, removing `@import`,
@@ -768,18 +909,25 @@ pub fn sanitize_css_stylesheet(css: &str, allow_remote: bool) -> String {
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
     let mut out = String::new();
-    filter_css_tokens(&mut parser, allow_remote, &mut out);
+    filter_css_tokens(&mut parser, allow_remote, limits::MAX_CSS_NESTING, &mut out);
     out
 }
 
-fn filter_css_tokens(parser: &mut Parser<'_, '_>, allow_remote: bool, out: &mut String) {
+/// Copies the tokens it keeps to `out`. `levels_left` is the number of nested
+/// blocks still read: a block nested deeper is written empty.
+fn filter_css_tokens(
+    parser: &mut Parser<'_, '_>,
+    allow_remote: bool,
+    levels_left: usize,
+    out: &mut String,
+) {
     while let Ok(token) = parser.next_including_whitespace_and_comments() {
         match token {
             Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
                 skip_until_semicolon(parser);
             }
             Token::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
-                skip_at_rule_block_if_mix_blend(parser, allow_remote, out);
+                skip_at_rule_block_if_mix_blend(parser, allow_remote, levels_left, out);
             }
             Token::Function(fn_name) if fn_name.eq_ignore_ascii_case("url") => {
                 filter_url_function(parser, allow_remote, out);
@@ -787,12 +935,18 @@ fn filter_css_tokens(parser: &mut Parser<'_, '_>, allow_remote: bool, out: &mut 
             Token::Ident(ident) if ident.eq_ignore_ascii_case("mix-blend-mode") => {
                 skip_until_semicolon_or_brace(parser);
             }
-            Token::CurlyBracketBlock => write_nested_block(parser, '{', '}', allow_remote, out),
-            Token::ParenthesisBlock => write_nested_block(parser, '(', ')', allow_remote, out),
-            Token::SquareBracketBlock => write_nested_block(parser, '[', ']', allow_remote, out),
+            Token::CurlyBracketBlock => {
+                write_nested_block(parser, '{', '}', allow_remote, levels_left, out);
+            }
+            Token::ParenthesisBlock => {
+                write_nested_block(parser, '(', ')', allow_remote, levels_left, out);
+            }
+            Token::SquareBracketBlock => {
+                write_nested_block(parser, '[', ']', allow_remote, levels_left, out);
+            }
             Token::Function(fn_name) => {
                 out.push_str(fn_name.as_ref());
-                write_nested_block(parser, '(', ')', allow_remote, out);
+                write_nested_block(parser, '(', ')', allow_remote, levels_left, out);
             }
             other => write_simple_css_token(other, allow_remote, out),
         }
@@ -804,11 +958,15 @@ fn write_nested_block(
     open: char,
     close: char,
     allow_remote: bool,
+    levels_left: usize,
     out: &mut String,
 ) {
     out.push(open);
     let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
-        filter_css_tokens(inner, allow_remote, out);
+        // Too deep: the parser skips the block without a call per level.
+        if levels_left > 0 {
+            filter_css_tokens(inner, allow_remote, levels_left - 1, out);
+        }
         Ok(())
     });
     out.push(close);
@@ -921,6 +1079,7 @@ fn skip_until_semicolon_or_brace(parser: &mut Parser<'_, '_>) {
 fn skip_at_rule_block_if_mix_blend(
     parser: &mut Parser<'_, '_>,
     allow_remote: bool,
+    levels_left: usize,
     out: &mut String,
 ) {
     let mut header = String::new();
@@ -937,7 +1096,9 @@ fn skip_at_rule_block_if_mix_blend(
                     out.push('{');
                     let _ = parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(
                         |inner| {
-                            filter_css_tokens(inner, allow_remote, out);
+                            if levels_left > 0 {
+                                filter_css_tokens(inner, allow_remote, levels_left - 1, out);
+                            }
                             Ok(())
                         },
                     );
@@ -949,7 +1110,9 @@ fn skip_at_rule_block_if_mix_blend(
                 header.push('(');
                 let _ =
                     parser.parse_nested_block::<_, (), cssparser::BasicParseError<'_>>(|inner| {
-                        filter_css_tokens(inner, allow_remote, &mut header);
+                        if levels_left > 0 {
+                            filter_css_tokens(inner, allow_remote, levels_left - 1, &mut header);
+                        }
                         Ok(())
                     });
                 header.push(')');
@@ -1088,6 +1251,9 @@ fn replace_cid_uris(html: &str, cid_map: &HashMap<String, String>) -> String {
     }
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    // An image is written once per reference: without a budget, a thousand
+    // references to one large image make gigabytes.
+    let mut inlined = 0_usize;
 
     while let Some(pos) = find_ascii_case_insensitive(rest, "cid:") {
         out.push_str(&rest[..pos]);
@@ -1101,7 +1267,9 @@ fn replace_cid_uris(html: &str, cid_map: &HashMap<String, String>) -> String {
         if let Some(data_uri) = cid_map
             .get(clean_cid)
             .or_else(|| cid_map.get(&clean_cid.to_ascii_lowercase()))
+            .filter(|data_uri| inlined + data_uri.len() <= limits::MAX_INLINED_BYTES)
         {
+            inlined += data_uri.len();
             out.push_str(data_uri);
         } else {
             out.push_str("cid:");

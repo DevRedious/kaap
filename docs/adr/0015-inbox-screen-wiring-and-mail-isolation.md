@@ -140,7 +140,71 @@ Relevé des `println!`, `eprintln!` et `dbg!` de `blitz-dom 0.2.4`, `blitz-html 
 | `layout/construct.rs`, SVG illisible | Le source du SVG | Hors d'atteinte d'un mail : `<svg>` n'est pas une balise autorisée. |
 | `node/element.rs`, propriété CSS inconnue | Le nom et la valeur de la propriété | Hors d'atteinte d'un mail : seulement pour les styles posés par l'interface. |
 
-Deux points restent ouverts, sans correctif possible de notre côté sans toucher à Blitz : la fuite du premier cas pour une structure non encore identifiée, et les raccourcis Alt+H et Alt+T. Pistes, par ordre de préférence : proposer en amont le retrait du `dbg!` et la mise des raccourcis de débogage derrière une option ; à défaut, épingler une copie corrigée par `[patch.crates-io]`, ce qui demande un accord puisque cela change la version de Blitz utilisée.
+Deux points restent ouverts, sans correctif possible de notre côté sans toucher à Blitz : la fuite du premier cas pour une structure non encore identifiée, et les raccourcis Alt+H et Alt+T.
+
+**Dette acceptée** : Blitz n'est pas modifié. Alt+H suivi d'un clic et Alt+T écrivent donc du contenu de mail dans le terminal de qui lance KAAP depuis un terminal. Un brouillon de signalement pour l'amont est dans [docs/upstream/blitz-debug-output.md](../upstream/blitz-debug-output.md), non publié.
+
+### Limites d'un mail
+
+Un mail vient d'un inconnu et quelques kilo-octets suffisaient à arrêter l'application. Les limites sont dans `kaap_render::limits`. Un mail qui les dépasse n'est pas perdu : son texte brut est affiché, avec un message.
+
+**Ce qui arrêtait l'application**, chaque cas reproduit par un test :
+
+| Cause | Effet sans limite |
+|---|---|
+| Éléments imbriqués | Débordement de pile dans la réparation de structure (5 000 `<div>` sur 2 Mio), puis dans Blitz. Un débordement de pile arrête le processus, rien ne le rattrape. |
+| Balises de mise en forme jamais fermées | L'analyseur HTML rouvre chaque `<b>` ouvert dans chaque bloc qui suit : 27 ko donnent un million d'éléments, 83 ko en donnent neuf millions et 177 Mo de HTML. |
+| Fonctions CSS imbriquées dans un `style` | Débordement de pile dans `ammonia` (`sanitize_function`) et dans notre filtre de feuilles de style. |
+| `width: calc(50% - 10px)` sur une cellule de la première ligne d'un tableau | `unreachable!()` dans `blitz-dom` (`layout/table.rs`) : panique sur le fil de l'interface. |
+| `colspan` dont la somme dépasse 65 535 sur une ligne | Dépassement d'un compteur 16 bits dans `blitz-dom` : panique en debug, colonnes fausses en release. |
+| Image jointe référencée N fois par `cid:` | Écrite N fois dans le HTML : 2 000 références à une image de 300 ko font 800 Mo. |
+| Un seul paragraphe ou un texte brut très long | Blitz met en page un texte d'un seul tenant en un temps qui croît avec le carré de sa longueur : 7 s pour 256 Kio, 133 s pour 1 Mio, en release. |
+
+**Pile consommée par Blitz**, mesurée avec `cargo run -p kaap-ui --example stack_probe` (analyse, styles, mise en page, dessin, pointeur, libération, dans un processus par essai). Niveaux d'imbrication supportés :
+
+| Forme | Debug, 1 Mio | Debug, 2 Mio | Debug, 8 Mio | Release, 1 Mio | Release, 8 Mio |
+|---|---|---|---|---|---|
+| `<div>` | 152 | 308 | 1 248 | 300 | 2 464 |
+| `<table>` (4 éléments par niveau) | 33 | 68 | 276 | 128 | 1 040 |
+| `<ul><li>` (2 éléments) | 76 | 154 | 624 | 150 | 1 232 |
+| `display: flex` | 158 | 324 | 1 328 | 264 | 2 176 |
+| `display: grid` | 42 | 87 | 352 | 212 | 1 728 |
+| `<b>` | 800 | 1 632 | 6 528 | 1 824 | 14 848 |
+
+Soit environ 6,7 ko de pile par élément en debug (24 ko pour une grille) et 3,4 ko en release. La première étape qui cède est toujours la mise en page. `ammonia`, `html5ever` et `mail-parser` ne dépendent pas de la profondeur pour leur pile : ils parcourent leurs arbres avec des listes. Le temps de `html5ever` croît en revanche avec la profondeur multipliée par la taille (151 s pour 100 000 `<div>` en debug).
+
+**Limites retenues** :
+
+| Limite | Valeur | Au-delà |
+|---|---|---|
+| Taille de la partie HTML | 2 Mio | Texte brut |
+| Éléments construits par l'analyseur sur le HTML brut | 40 000 | Texte brut |
+| Profondeur atteinte par l'analyseur sur le HTML brut | 1 024 | Texte brut |
+| Profondeur affichée (`MAX_DEPTH`), une grille comptant pour 4 | 256 | Niveaux en trop aplatis, texte gardé |
+| Profondeur relue par Blitz après réparation | 320 | Texte brut |
+| Éléments affichés | 20 000 | Texte brut |
+| Texte d'un mail HTML | 256 Kio | Texte brut |
+| Texte mis en page d'un seul tenant | 16 Kio | Texte brut |
+| Texte brut affiché | 512 Kio | Coupé, avec un message |
+| Imbrication de parenthèses, crochets et accolades dans un style | 8 | Style retiré |
+| Colonnes d'une ligne, étendue d'une cellule | 1 000 | Ramené à la limite |
+| Images `cid:` écrites dans le HTML | 16 Mio | Références suivantes non résolues |
+| Parties MIME (réglages par défaut de `mail-parser 1.1.2`) | 64 niveaux, 10 000 parties | Le reste n'est pas analysé |
+
+- **Marge de pile** : 256 éléments demandent 1,7 à 2 Mio en debug et moins de 0,9 Mio en release. Le fil principal a 8 Mio sous Linux et macOS. Sous Windows il n'en a qu'un par défaut : `apps/kaap-desktop/build.rs` demande 8 Mio à l'éditeur de liens, et un test lit l'en-tête de l'exécutable pour le vérifier. La marge est donc d'environ 4 en debug et 9 en release. Un test affiche des mails à la limite sur une pile de 4 Mio.
+- **Pourquoi 256** : une lettre d'information à 50 tableaux imbriqués compte 200 niveaux d'éléments, plus son contenu. Elle passe sans qu'un octet change, ce qu'un test vérifie pour 30, 40 et 50 tableaux.
+- **Compter ce que l'analyseur construit** : le nombre de balises écrites ne dit rien du document obtenu. `shape::measure` fait tourner l'analyseur d'`ammonia` (`html5ever 0.40.1`) sur un récepteur qui compte sans rien garder, par morceaux de 32 octets, et s'arrête dès qu'une limite est franchie. La mesure est faite deux fois : sur le HTML brut avant `ammonia`, et sur le fragment final, que Blitz relit avec son propre analyseur.
+- **Aplatissement** : fait sur la sortie d'`ammonia`, dans `structure`, qui n'utilise plus aucune fonction récursive (nœuds dans une liste plate, y compris pour la libération). Un élément trop profond est retiré, son contenu remonte au dernier niveau gardé, et un saut de ligne sépare le texte de deux blocs retirés.
+- **Styles** : le style est maintenant lu sans échappement HTML, en suivant chaînes, échappements et les trois sortes de blocs. Auparavant un `display` placé après une chaîne contenant une parenthèse échappait à la réparation. Quand un élément porte plusieurs `display`, ou un `display` que le module ne connaît pas, une seule déclaration est laissée.
+- **Texte brut** : affiché par blocs de 2 Kio coupés sur une fin de ligne, ce qui rend la mise en page proportionnelle à la longueur (0,26 s par Mio en release). Un test vérifie qu'aucune ligne ni ligne vide n'est ajoutée ou perdue aux coupes.
+- **Temps de préparation** : proportionnel à la taille, vérifié par un test (huit fois plus d'éléments, moins de vingt-quatre fois le temps). Le mail le plus lent de la suite se prépare en moins d'une demi-seconde en debug.
+
+**Ce que les limites ne règlent pas** :
+
+- Blitz refait toute la mise en page à chaque image (la fonction `incremental` de `blitz-dom` n'est pas activée). À la limite de 20 000 éléments, une image coûte 0,1 à 0,25 s en release.
+- La mise en page des tableaux imbriqués en `width="100%"`, forme habituelle des lettres d'information, croît bien plus vite que leur nombre : 15 ms pour 10 niveaux, 0,16 s pour 20, 0,66 s pour 30, 0,9 s pour 40 et 50, par image, en release. En debug c'est dix fois plus.
+- Seuls les `unreachable!`, `panic!` et `todo!` de la mise en page et du dessin de Blitz ont été relus. Les `unwrap` et les accès par indice ne l'ont pas été.
+- `prepare_eml` (document complet, hors de l'application) applique les limites sans aplatir ni réparer la structure.
 
 ### Sujets et noms venus d'IMAP
 
@@ -188,8 +252,12 @@ Aucune n'est proposée dans cette version. L'adaptateur IMAP sait appliquer une 
   - Les images servies depuis le réseau local (messagerie interne d'entreprise) ne s'affichent pas. Aucun réglage ne lève ce refus dans cette version.
   - La réparation de structure change la mise en page de quelques mails : un tableau en `display: block` reste un tableau, des cellules empilées par `display: block` restent côte à côte.
   - La première synchronisation après la migration 4 relit toutes les enveloppes de la boîte.
+  - Un mail HTML légitime très lourd (plus de 20 000 éléments, plus de 256 Kio de texte, ou un paragraphe de plus de 16 Kio) s'affiche en texte brut.
+  - Une cellule de tableau dont la largeur est calculée (`calc()`, `min()`...) prend la largeur de son contenu.
+  - Raccourcis de débogage de Blitz (Alt+H, Alt+T) : dette acceptée, voir plus haut.
 - **Suivi** :
-  - Proposer en amont le retrait des écritures de contenu dans le terminal (voir plus haut).
+  - Publier le signalement en amont sur les écritures de contenu dans le terminal, une fois le brouillon relu.
+  - Signaler en amont les deux paniques de `layout/table.rs` et essayer la fonction `incremental` de Blitz.
   - Enregistrement des pièces jointes et mémorisation du choix « Afficher les images », dans une PR à part.
   - Implémenter `OutboxStore` en SQLite pour proposer « lu », « favori », « archiver » et « supprimer ».
   - Indexer le corps des messages téléchargés.

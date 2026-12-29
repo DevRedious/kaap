@@ -95,6 +95,12 @@ pub struct InboxLabels {
     pub show_images: &'static str,
     /// Remote content is shown.
     pub remote_shown: &'static str,
+    /// The HTML part is too large to be displayed formatted.
+    pub html_too_large: &'static str,
+    /// The HTML part is too heavy to be displayed formatted.
+    pub html_too_complex: &'static str,
+    /// Only the beginning of the plain text is displayed.
+    pub text_truncated: &'static str,
     /// Button switching to plain text.
     pub plain_text: &'static str,
     /// Button switching back to the formatted display.
@@ -176,6 +182,9 @@ impl InboxLabels {
         remote_blocked: "Images distantes bloquées pour protéger ta vie privée.",
         show_images: "Afficher les images",
         remote_shown: "Images distantes affichées pour ce message.",
+        html_too_large: "La version mise en forme de ce message est trop volumineuse pour être affichée. Voici son texte brut.",
+        html_too_complex: "La version mise en forme de ce message est trop lourde pour être affichée sans bloquer KAAP. Voici son texte brut.",
+        text_truncated: "Ce message est très long : seul le début de son texte est affiché.",
         plain_text: "Texte brut",
         formatted: "Affichage mis en forme",
         body: "Contenu du message",

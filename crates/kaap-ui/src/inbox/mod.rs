@@ -7,7 +7,7 @@
 mod labels;
 mod screen;
 
-use kaap_render::EmbeddedMail;
+use kaap_render::{EmbeddedMail, HtmlRefusal};
 
 pub use labels::InboxLabels;
 pub use screen::{AppScreen, InboxScreen};
@@ -310,6 +310,63 @@ pub struct MailBody {
     html: String,
     text: String,
     show_text: bool,
+    html_refusal: Option<HtmlRefusal>,
+    text_truncated: bool,
+}
+
+/// Plain text handed to the document in one piece, in bytes. The document
+/// engine lays out a block of text in a time that grows with the square of
+/// its length: a long message is displayed as many short blocks.
+const TEXT_BLOCK_BYTES: usize = 2048;
+
+/// Longest line kept in one block when it has no line break to be cut at.
+const TEXT_LINE_BYTES: usize = 4 * TEXT_BLOCK_BYTES;
+
+/// Cuts a plain text into blocks that stack back into the same text.
+///
+/// A cut falls on the line break that ends a line of text: the break is
+/// dropped, and stacking the two blocks draws it again. The blank lines that
+/// follow open the next block. A line with no break for [`TEXT_LINE_BYTES`]
+/// is cut after a space, or failing that between two characters.
+#[must_use]
+pub fn text_blocks(text: &str) -> Vec<&str> {
+    // A block never ends with a break, whose drawing at the very end of a
+    // block is not certain: it ends with the last character of a line.
+    let line_end = |bytes: &[u8], index: usize| {
+        bytes[index] == b'\n' && index > 0 && bytes[index - 1] != b'\n' && index + 1 < bytes.len()
+    };
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while rest.len() > TEXT_BLOCK_BYTES {
+        let bytes = rest.as_bytes();
+        let line_limit = TEXT_LINE_BYTES.min(bytes.len());
+        // The last break of the block, or else the first one after it.
+        let at_break = (0..TEXT_BLOCK_BYTES)
+            .rev()
+            .find(|index| line_end(bytes, *index))
+            .or_else(|| (TEXT_BLOCK_BYTES..line_limit).find(|index| line_end(bytes, *index)));
+        if let Some(index) = at_break {
+            blocks.push(&rest[..index]);
+            rest = &rest[index + 1..];
+            continue;
+        }
+        if bytes.len() <= TEXT_LINE_BYTES {
+            break;
+        }
+        let mut cut = bytes[..TEXT_LINE_BYTES]
+            .iter()
+            .rposition(|byte| *byte == b' ')
+            .map_or(TEXT_LINE_BYTES, |space| space + 1);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        blocks.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    if !rest.is_empty() || blocks.is_empty() {
+        blocks.push(rest);
+    }
+    blocks
 }
 
 impl MailBody {
@@ -319,15 +376,30 @@ impl MailBody {
     /// an HTML part.
     #[must_use]
     pub fn from_embedded(mail: &EmbeddedMail, prefer_text: bool) -> Self {
+        let has_html = mail.had_html_body && mail.html_refusal.is_none();
         Self {
-            html: if mail.had_html_body {
+            html: if has_html {
                 mail.html.clone()
             } else {
                 String::new()
             },
             text: mail.plain_text.clone(),
-            show_text: prefer_text || !mail.had_html_body,
+            show_text: prefer_text || !has_html,
+            html_refusal: mail.html_refusal,
+            text_truncated: mail.plain_text_truncated,
         }
+    }
+
+    /// Why the formatted version is withheld, when `kaap-render` refused it.
+    #[must_use]
+    pub const fn html_refusal(&self) -> Option<HtmlRefusal> {
+        self.html_refusal
+    }
+
+    /// Whether the plain text is only the beginning of the message.
+    #[must_use]
+    pub const fn text_truncated(&self) -> bool {
+        self.text_truncated
     }
 
     /// Whether the message offers both an HTML and a plain-text display.
@@ -346,8 +418,9 @@ impl MailBody {
         &self.html
     }
 
-    pub(crate) fn text(&self) -> &str {
-        &self.text
+    /// The plain text, cut into the blocks the reading pane displays.
+    pub(crate) fn text_blocks(&self) -> Vec<&str> {
+        text_blocks(&self.text)
     }
 }
 
@@ -443,4 +516,69 @@ pub enum InboxAction {
     FocusSearch,
     /// Give keyboard focus back to the message list.
     FocusList,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text the blocks draw: a line break between two of them.
+    fn stacked(blocks: &[&str]) -> String {
+        blocks.join("\n")
+    }
+
+    #[test]
+    fn a_short_text_is_one_block() {
+        assert_eq!(text_blocks(""), vec![""]);
+        assert_eq!(text_blocks("one\n\ntwo\n"), vec!["one\n\ntwo\n"]);
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_line_breaks_and_reads_the_same() {
+        let text = "A line of plain text.\n".repeat(5_000) + "\n\nA last paragraph.";
+        let blocks = text_blocks(&text);
+        assert!(blocks.len() > 40, "{} blocks", blocks.len());
+        assert!(blocks.iter().all(|block| block.len() <= TEXT_BLOCK_BYTES));
+        // No block ends with a break, the last one aside.
+        assert!(
+            blocks[..blocks.len() - 1]
+                .iter()
+                .all(|block| !block.ends_with('\n'))
+        );
+        assert_eq!(stacked(&blocks), text);
+    }
+
+    #[test]
+    fn blank_lines_are_never_cut_through() {
+        let text = "Paragraph of words.\n\n".repeat(2_000);
+        let blocks = text_blocks(&text);
+        assert!(blocks.len() > 10);
+        assert!(blocks.iter().all(|block| block.len() <= TEXT_BLOCK_BYTES));
+        // The blank line opens the next block: no paragraph is cut.
+        assert!(
+            blocks[1..]
+                .iter()
+                .all(|block| block.starts_with("\nParagraph"))
+        );
+        assert_eq!(stacked(&blocks), text);
+    }
+
+    #[test]
+    fn a_line_without_end_is_cut_between_words_or_characters() {
+        let words = "word ".repeat(10_000);
+        let blocks = text_blocks(&words);
+        assert!(blocks.len() > 4);
+        assert!(blocks.iter().all(|block| block.len() <= TEXT_LINE_BYTES));
+        assert!(blocks[0].ends_with(' '));
+        assert_eq!(blocks.concat(), words);
+
+        let unbroken = "é漢🙂".repeat(10_000);
+        let blocks = text_blocks(&unbroken);
+        assert!(blocks.iter().all(|block| block.len() <= TEXT_LINE_BYTES));
+        assert_eq!(blocks.concat(), unbroken);
+
+        // Nothing but line breaks.
+        let breaks = "\n".repeat(50_000);
+        assert_eq!(text_blocks(&breaks).concat(), breaks);
+    }
 }

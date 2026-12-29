@@ -201,6 +201,47 @@ fn a_newsletter_table_is_centered_however_the_mail_asks() -> TestResult {
     Ok(())
 }
 
+/// Runs `work` on a thread of its own and tells whether it panicked. The
+/// message of the panic lands in the output of the test, which is expected.
+fn panics(work: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::spawn(work).join().is_err()
+}
+
+#[test]
+fn table_cells_that_stop_blitz_are_defused() -> TestResult {
+    // A cell of the first row with a computed width: Blitz 0.2.4 reaches an
+    // `unreachable!()` and takes the application with it.
+    const COMPUTED_WIDTH: &str = "<table><tr><td style=\"width:calc(50% - 10px)\">Computed cell</td><td>Next</td></tr></table>";
+    // Columns counted on sixteen bits: a debug build stops on the overflow.
+    const WIDE_SPANS: &str = "<table><tr><td colspan=\"65535\">Wide cell</td>\
+         <td colspan=\"65535\">Wider cell</td></tr></table>";
+
+    for (body, words) in [
+        (COMPUTED_WIDTH, ["Computed cell", "Next"]),
+        (WIDE_SPANS, ["Wide cell", "Wider cell"]),
+    ] {
+        let laid = lay_out_mail(body)?;
+        for word in words {
+            assert!(laid.texts.iter().any(|text| text.contains(word)), "{word}");
+        }
+    }
+
+    // The same markup without the repair must still stop Blitz: otherwise
+    // the checks above prove nothing. If this fails after a Blitz upgrade,
+    // the defect is fixed upstream and the repair can go.
+    assert!(
+        panics(|| drop(lay_out(COMPUTED_WIDTH))),
+        "Blitz no longer panics on a computed cell width"
+    );
+    if cfg!(debug_assertions) {
+        assert!(
+            panics(|| drop(lay_out(WIDE_SPANS))),
+            "Blitz no longer overflows on wide column spans"
+        );
+    }
+    Ok(())
+}
+
 /// Runs this test binary again for one test and returns what it wrote.
 fn run_alone(test: &str, mode: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
     let output = Command::new(std::env::current_exe()?)

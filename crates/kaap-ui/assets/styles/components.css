@@ -1822,6 +1822,10 @@ main {
   margin: 0;
   color: var(--kaap-text-primary);
   font-family: var(--kaap-font-sans);
+}
+
+/* A plain text is cut into blocks at line breaks: stacked, they read as one. */
+.k-mail__block {
   white-space: pre-wrap;
   word-break: break-word;
 }

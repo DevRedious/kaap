@@ -162,6 +162,49 @@ pub fn text_reading() -> ReadingView {
     }))
 }
 
+/// Reading pane for any raw message, prepared like real mail.
+///
+/// # Panics
+/// Panics if the message cannot be parsed.
+#[must_use]
+pub fn raw_reading(raw: &[u8]) -> ReadingView {
+    let mail = prepare_eml_embedded(raw, false)
+        .unwrap_or_else(|err| panic!("test message must parse: {err}"));
+    ReadingView::Ready(Box::new(MessageView {
+        header: header("Unknown Sender", "unknown@example.org", "Hostile mail"),
+        body: MailBody::from_embedded(&mail, false),
+        remote: RemoteContent::None,
+        attachments: Vec::new(),
+    }))
+}
+
+/// Reading pane for a mail nested deeper than `kaap-render` accepts: the
+/// formatted version is withheld and the plain text is displayed.
+#[must_use]
+pub fn too_heavy_reading() -> ReadingView {
+    let levels = 5_000;
+    let raw = format!(
+        "From: Unknown Sender <unknown@example.org>\r\nSubject: Hostile mail\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         {}<p>This mail nests five thousand blocks in one another.</p>\
+         <p>Its text is still readable.</p>{}\r\n",
+        "<div>".repeat(levels),
+        "</div>".repeat(levels)
+    );
+    raw_reading(raw.as_bytes())
+}
+
+/// Reading pane for a plain text longer than `kaap-render` displays.
+#[must_use]
+pub fn cut_text_reading() -> ReadingView {
+    let raw = format!(
+        "From: Unknown Sender <unknown@example.org>\r\nSubject: Hostile mail\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{}",
+        "A line of a very long plain text.\r\n".repeat(40_000)
+    );
+    raw_reading(raw.as_bytes())
+}
+
 /// Number of paragraphs of [`long_html_reading`] and of lines of [`long_text_reading`].
 pub const LONG_MAIL_PARTS: usize = 60;
 

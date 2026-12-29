@@ -151,6 +151,14 @@ fn screens() -> Vec<(&'static str, AppView, Scroll)> {
         token: 0,
     };
 
+    // A mail beyond the limits of `kaap-render`: its plain text, with a notice.
+    let mut too_heavy = inbox_view::sample_inbox();
+    too_heavy.reading = inbox_view::too_heavy_reading();
+    too_heavy.focus = kaap_ui::inbox::FocusRequest::default();
+    let mut cut_text = inbox_view::sample_inbox();
+    cut_text.reading = inbox_view::cut_text_reading();
+    cut_text.focus = kaap_ui::inbox::FocusRequest::default();
+
     vec![
         ("inbox", inbox(inbox_view::sample_inbox()), Scroll::Top),
         ("inbox-collapsed", inbox(collapsed), Scroll::Top),
@@ -165,6 +173,8 @@ fn screens() -> Vec<(&'static str, AppView, Scroll)> {
         ("text-mail", inbox(text_mail), Scroll::Top),
         ("long-mail-top", inbox(long_mail.clone()), Scroll::Top),
         ("long-mail-bottom", inbox(long_mail), Scroll::Bottom),
+        ("mail-too-heavy", inbox(too_heavy), Scroll::Top),
+        ("text-cut", inbox(cut_text), Scroll::Top),
         (
             "unavailable",
             AppView::Unavailable(Notice {

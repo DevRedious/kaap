@@ -50,6 +50,21 @@ KAAP embeds metric-compatible fallback fonts for deterministic HTML email render
 - **Tinos** (`Tinos-Regular.ttf`, `Tinos-Bold.ttf`, `Tinos-Italic.ttf`, `Tinos-BoldItalic.ttf`): `Apache-2.0`, see `assets/fonts/tinos-LICENSE.txt`.
 - **Cousine** (`Cousine-Regular.ttf`, `Cousine-Bold.ttf`, `Cousine-Italic.ttf`, `Cousine-BoldItalic.ttf`): `Apache-2.0`, see `assets/fonts/cousine-LICENSE.txt`.
 
+### Interface Fonts (`assets/brand/fonts/`)
+
+The desktop interface embeds **Atkinson Hyperlegible Next** (400, 500, 600) and **Atkinson Hyperlegible Mono** (400, 500), Latin subset, in the `kaap-ui` crate.
+
+- **Copyright**: Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors and The Atkinson Hyperlegible Mono Project Authors
+- **License**: SIL Open Font License, Version 1.1. Full texts in [assets/brand/fonts/OFL-Atkinson-Hyperlegible-Next.txt](assets/brand/fonts/OFL-Atkinson-Hyperlegible-Next.txt) and [assets/brand/fonts/OFL-Atkinson-Hyperlegible-Mono.txt](assets/brand/fonts/OFL-Atkinson-Hyperlegible-Mono.txt)
+
+### Interface Icons (`crates/kaap-ui/assets/icons/`)
+
+The interface embeds a subset of **Phosphor Icons** as inline SVG. Only the icons used by the interface are copied into the repository.
+
+- **Project**: <https://github.com/phosphor-icons/core>
+- **Copyright**: Copyright (c) 2023 Phosphor Icons
+- **License**: MIT. Full text in [crates/kaap-ui/assets/icons/LICENSE-Phosphor.txt](crates/kaap-ui/assets/icons/LICENSE-Phosphor.txt)
+
 ### In-Memory Secret Protection (`secrecy` and `zeroize`)
 
 KAAP uses `secrecy` (`0.10.3`, dual-licensed `Apache-2.0 OR MIT`) and `zeroize` (`1.9.2`, dual-licensed `Apache-2.0 OR MIT`) in `kaap-core`, `kaap-secrets`, and `kaap-store` to guard database encryption keys and `SecretStore` values against cloning, accidental `Debug` disclosure, and residual plaintext copies in memory after drop.

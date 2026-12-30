@@ -355,7 +355,7 @@ fn hidden_text_and_rounded_cells_are_painted_as_the_mail_asks() -> TestResult {
          <p style=\"margin:0;font-size:40px;color:#000000;opacity:0\">Faded words</p>\
          <p style=\"margin:0;font-size:40px;color:#000000\">Solid words</p>\
          <table cellpadding=\"0\" cellspacing=\"0\"><tr>\
-         <td style=\"background:#ff0000;border-radius:0 24px 24px 0;width:200px;height:80px\">Rounded cell</td>\
+         <td style=\"background:#ff0000;border-radius:0 24px 24px 0;padding:30px 60px\">Rounded cell</td>\
          </tr></table>",
         size,
     );
@@ -382,7 +382,8 @@ fn hidden_text_and_rounded_cells_are_painted_as_the_mail_asks() -> TestResult {
     assert_eq!(ink("Ghost words")?, 0, "visibility:hidden is painted");
     assert_eq!(ink("Faded words")?, 0, "opacity:0 is painted");
 
-    // The cell is red, square on the left, round on the right.
+    // The cell is red, square on the left, round on the right. Its padding
+    // keeps the letters away from the pixels looked at.
     let [left, top, width, height] = screen.frame(screen.holding("Rounded cell")?)?;
     let red = [255, 0, 0];
     assert_eq!(pixel(&pixels, size, left + width / 2.0, top + 2.0), red);

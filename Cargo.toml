@@ -33,7 +33,7 @@ kaap-ui = { path = "crates/kaap-ui" }
 
 # UI and rendering (Dioxus Native + Blitz)
 dioxus = { version = "0.7.10", default-features = false, features = ["native", "macro", "hooks", "signals", "html", "document"] }
-dioxus-native = "0.7.10"
+dioxus-native = { version = "0.7.10", features = ["autofocus"] }
 blitz-dom = "0.2.4"
 blitz-html = "0.2.0"
 blitz-traits = "0.2.0"
@@ -47,9 +47,16 @@ anyrender_vello_cpu = "0.8.1"
 png = "0.17.16"
 keyboard-types = "0.7.0"
 
+# Desktop shell: custom launch with a gated network provider (already locked through dioxus-native)
+blitz-shell = "0.2.3"
+reqwest = "0.12.28"
+webbrowser = "1.2.8"
+
 # Mail parsing, sanitization and CSS filtering
 mail-parser = "1.0.6"
 ammonia = "4.2.7"
+# Same parser as ammonia (already locked through it): measures a fragment before it is built
+html5ever = "0.40.1"
 cssparser = "0.35.0"
 base64 = "0.23.1"
 data-url = "0.3.2"

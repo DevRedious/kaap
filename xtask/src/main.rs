@@ -6,8 +6,9 @@
 //! async, secret, or UI dependencies; `kaap-core` and `kaap-provider` never
 //! pull adapters (`kaap-provider-imap`, `kaap-store`, `kaap-secrets`, `kaap-ui`)
 //! or network/TLS stacks; `kaap-render` has zero dependency on `kaap-ui` or
-//! windowing runtimes; and `kaap-provider-imap` never pulls storage, secrets,
-//! UI, or OpenSSL.
+//! windowing runtimes; `kaap-ui` never pulls ports, storage, secrets or mail
+//! protocols; and `kaap-provider-imap` never pulls storage, secrets, UI, or
+//! OpenSSL.
 //!
 //! Allowed dependencies:
 //! `anyhow` and `cargo_metadata`.
@@ -114,6 +115,24 @@ const FORBIDDEN_FOR_IMAP_ADAPTER: &[&str] = &[
     "blitz-shell",
 ];
 
+/// `kaap-ui` draws view models and emits actions: no port, storage, keyring or
+/// mail protocol may reach it. Its rendering stack (`dioxus-native`) brings its
+/// own HTTP client, so generic network crates cannot be listed here; the
+/// application document's network gate lives in `apps/kaap-desktop`.
+const FORBIDDEN_FOR_UI: &[&str] = &[
+    "kaap-core",
+    "kaap-provider",
+    "kaap-provider-imap",
+    "kaap-store",
+    "kaap-secrets",
+    "rusqlite",
+    "libsqlite3-sys",
+    "keyring",
+    "keyring-core",
+    "async-imap",
+    "imap-proto",
+];
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let subcommand = args.next().unwrap_or_else(|| "check-arch".to_string());
@@ -189,6 +208,7 @@ fn verify_architecture_rules(metadata: &Metadata) -> Result<()> {
     assert_no_forbidden_transitive("kaap-core", FORBIDDEN_FOR_CORE, &pkg_names, &graph)?;
     assert_no_forbidden_transitive("kaap-provider", FORBIDDEN_FOR_PROVIDER, &pkg_names, &graph)?;
     assert_no_forbidden_transitive("kaap-render", FORBIDDEN_FOR_RENDER, &pkg_names, &graph)?;
+    assert_no_forbidden_transitive("kaap-ui", FORBIDDEN_FOR_UI, &pkg_names, &graph)?;
     assert_no_forbidden_transitive(
         "kaap-provider-imap",
         FORBIDDEN_FOR_IMAP_ADAPTER,

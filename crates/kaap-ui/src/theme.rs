@@ -123,6 +123,13 @@ pub enum Token {
     StatusWarningBorder,
     /// Gap drawn between a focused control and its focus ring.
     FocusGap,
+    /// Background of a text field while it is being edited. Always light,
+    /// because Blitz paints the caret black.
+    FieldActiveBg,
+    /// Text of a field while it is being edited.
+    FieldActiveText,
+    /// Placeholder, icon and key capsule of a field while it is being edited.
+    FieldActiveMuted,
 }
 
 impl Token {
@@ -147,13 +154,16 @@ impl Token {
     ];
 
     /// Tokens added by the interface to the brand palette, in file order.
-    pub const DERIVED: [Self; 6] = [
+    pub const DERIVED: [Self; 9] = [
         Self::BgOnAccentTint,
         Self::StatusDangerSubtle,
         Self::StatusDangerBorder,
         Self::StatusWarningSubtle,
         Self::StatusWarningBorder,
         Self::FocusGap,
+        Self::FieldActiveBg,
+        Self::FieldActiveText,
+        Self::FieldActiveMuted,
     ];
 
     /// Kebab-case token name, without the `--kaap-` prefix.
@@ -182,6 +192,9 @@ impl Token {
             Self::StatusWarningSubtle => "status-warning-subtle",
             Self::StatusWarningBorder => "status-warning-border",
             Self::FocusGap => "focus-gap",
+            Self::FieldActiveBg => "field-active-bg",
+            Self::FieldActiveText => "field-active-text",
+            Self::FieldActiveMuted => "field-active-muted",
         }
     }
 
@@ -285,6 +298,9 @@ struct Palette {
     status_warning_subtle: Color,
     status_warning_border: Color,
     focus_gap: Color,
+    field_active_bg: Color,
+    field_active_text: Color,
+    field_active_muted: Color,
     /// Opacity of `text-on-accent` over `accent-default` for the shortcut capsule.
     on_accent_tint_percent: u32,
 }
@@ -316,6 +332,9 @@ impl Palette {
             Token::StatusWarningSubtle => self.status_warning_subtle,
             Token::StatusWarningBorder => self.status_warning_border,
             Token::FocusGap => self.focus_gap,
+            Token::FieldActiveBg => self.field_active_bg,
+            Token::FieldActiveText => self.field_active_text,
+            Token::FieldActiveMuted => self.field_active_muted,
         }
     }
 }
@@ -342,6 +361,9 @@ const DARK: Palette = Palette {
     status_warning_subtle: Color::from_rgb(0x2E_26_14),
     status_warning_border: Color::from_rgb(0x5C_4A_1E),
     focus_gap: Color::from_rgb(0x0B_0C_0E),
+    field_active_bg: Color::from_rgb(0xE6_E8_EC),
+    field_active_text: Color::from_rgb(0x12_14_17),
+    field_active_muted: Color::from_rgb(0x43_4A_54),
     on_accent_tint_percent: 16,
 };
 
@@ -367,6 +389,9 @@ const LIGHT: Palette = Palette {
     status_warning_subtle: Color::from_rgb(0xFD_F3_DC),
     status_warning_border: Color::from_rgb(0xEB_C9_7A),
     focus_gap: Color::from_rgb(0xFF_FF_FF),
+    field_active_bg: Color::from_rgb(0xFF_FF_FF),
+    field_active_text: Color::from_rgb(0x12_14_17),
+    field_active_muted: Color::from_rgb(0x43_4A_54),
     // 20 % would leave white text at 5.3:1. 8 % is the strongest tint that keeps
     // the capsule text at 7:1 (see ADR 0014).
     on_accent_tint_percent: 8,
@@ -499,6 +524,16 @@ const fn pair(foreground: Token, background: Token, usage: &'static str) -> Cont
 /// Every text and background pair used by the components. Each must reach
 /// [`MIN_CONTRAST`] in both modes. A component may only combine tokens listed here.
 pub const CONTRAST_PAIRS: &[ContrastPair] = &[
+    pair(
+        Token::FieldActiveText,
+        Token::FieldActiveBg,
+        "text of a field being edited",
+    ),
+    pair(
+        Token::FieldActiveMuted,
+        Token::FieldActiveBg,
+        "placeholder, magnifier and key capsule of a field being edited",
+    ),
     pair(
         Token::TextPrimary,
         Token::BgApp,

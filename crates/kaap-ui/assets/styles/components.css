@@ -498,10 +498,14 @@ main {
   border-color: var(--kaap-border-strong);
 }
 
+/* Blitz paints the caret black, which cannot be seen on a dark field. A field
+ * being edited therefore takes a light background in both themes. */
 .k-search__input:focus,
 .k-search__input.is-focus {
   border-color: var(--kaap-accent-default);
   outline: 2px solid var(--kaap-accent-default);
+  background: var(--kaap-field-active-bg);
+  color: var(--kaap-field-active-text);
 }
 
 .k-search__input.is-disabled,
@@ -524,6 +528,38 @@ main {
   top: 9px;
   left: 12px;
   display: flex;
+}
+
+/* A field being edited is light in both themes: what is drawn over it takes
+ * colors chosen for that background. Blitz has no :focus-within, so these
+ * elements follow the field in the document and a sibling selector restyles
+ * them. */
+.k-search__icon--active {
+  display: none;
+}
+
+/* Two pixels further right, so the caret does not sit on the first letter. */
+.k-search__input:focus ~ .k-search__placeholder,
+.k-search__input.is-focus ~ .k-search__placeholder {
+  left: 41px;
+  color: var(--kaap-field-active-muted);
+}
+
+.k-search__input:focus ~ .k-search__icon,
+.k-search__input.is-focus ~ .k-search__icon {
+  display: none;
+}
+
+.k-search__input:focus ~ .k-search__icon--active,
+.k-search__input.is-focus ~ .k-search__icon--active {
+  display: flex;
+}
+
+.k-search__input:focus ~ .k-search__shortcut .k-kbd,
+.k-search__input.is-focus ~ .k-search__shortcut .k-kbd {
+  border-color: var(--kaap-field-active-muted);
+  background: var(--kaap-field-active-bg);
+  color: var(--kaap-field-active-muted);
 }
 
 .k-search__shortcut {
@@ -650,6 +686,11 @@ main {
   text-align: left;
   cursor: pointer;
   overflow: hidden;
+}
+
+/* No preview stored: the third line is not kept empty. */
+.k-message--short {
+  height: 59px;
 }
 
 .k-message:hover,
@@ -1405,4 +1446,567 @@ main {
 .k-radio.is-on {
   border: 5px solid var(--kaap-accent-default);
   background: var(--kaap-text-on-accent);
+}
+
+/* ---------------------------------------------------------------------------
+ * Inbox screen. Reference window 1440x900: sidebar 248 (68 collapsed),
+ * message list 420, reading pane takes the rest.
+ * ------------------------------------------------------------------------- */
+.k-app {
+  position: relative;
+  display: grid;
+  grid-template-columns: 248px 420px minmax(0, 1fr);
+  /* One row as tall as the window. Left implicit, the row takes the height of
+   * its content and the columns stop short of the bottom of the window. */
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.k-app--collapsed {
+  grid-template-columns: 68px 420px minmax(0, 1fr);
+}
+
+.k-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 12px;
+  border-right: 1px solid var(--kaap-border-default);
+  background: var(--kaap-bg-sidebar);
+}
+
+.k-sidebar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 4px 0 10px;
+  margin-bottom: 8px;
+}
+
+.k-app--collapsed .k-sidebar__head {
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 10px;
+  height: 82px;
+  padding: 0;
+}
+
+.k-sidebar__logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.k-sidebar__brand {
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-semibold);
+  font-size: 18px;
+  letter-spacing: 1px;
+}
+
+.k-sidebar__heading {
+  padding: 12px 10px 4px;
+  color: var(--kaap-text-muted);
+  font-family: var(--kaap-font-sans-medium);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 1px;
+}
+
+.k-sidebar__account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 6px 10px;
+}
+
+.k-app--collapsed .k-sidebar__account {
+  justify-content: center;
+  padding: 6px 0;
+}
+
+.k-sidebar__identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.k-sidebar__name {
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-medium);
+}
+
+.k-sidebar__address {
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--kaap-text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.k-sidebar__folders {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+.k-sync {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 12px 10px 0;
+  border-top: 1px solid var(--kaap-border-default);
+  color: var(--kaap-text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.k-app--collapsed .k-sync {
+  justify-content: center;
+  padding: 12px 0 0;
+}
+
+.k-sync--failed {
+  color: var(--kaap-status-danger);
+}
+
+.k-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--kaap-border-default);
+  background: var(--kaap-bg-app);
+}
+
+.k-list__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 58px;
+  padding: 12px 16px 0 20px;
+}
+
+.k-list__title {
+  margin: 0;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-semibold);
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 26px;
+}
+
+.k-list__unread {
+  color: var(--kaap-accent-default);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.k-list__spacer {
+  flex: 1;
+}
+
+.k-list__search {
+  padding: 4px 20px 0;
+}
+
+.k-list__filters {
+  display: flex;
+  gap: 6px;
+  padding: 12px 20px 10px;
+}
+
+.k-list__banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 20px 12px;
+}
+
+.k-list__detail,
+.k-notice__detail {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--kaap-border-default);
+  border-radius: 8px;
+  background: var(--kaap-bg-surface);
+  color: var(--kaap-text-secondary);
+  font-family: var(--kaap-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.k-list__scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.k-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 2px 8px;
+}
+
+.k-list__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 16px;
+  border-top: 1px solid var(--kaap-border-default);
+}
+
+.k-list__range {
+  color: var(--kaap-text-secondary);
+  font-family: var(--kaap-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.k-list__hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--kaap-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.k-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 72px 28px;
+  text-align: center;
+}
+
+.k-empty__title {
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-medium);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.k-empty__text {
+  max-width: 340px;
+  color: var(--kaap-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.k-reading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--kaap-bg-app);
+}
+
+.k-reading__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 58px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--kaap-border-default);
+}
+
+.k-reading__bar .k-btn {
+  height: 34px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.k-reading__scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 22px;
+  min-height: 0;
+  padding: 36px 44px 48px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* Children keep their full height: the pane scrolls, a long mail is never
+ * squeezed into what is left of the window. */
+.k-reading__scroll > * {
+  flex-shrink: 0;
+}
+
+.k-reading__subject {
+  margin: 0;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-semibold);
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 30px;
+}
+
+.k-reading__meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.k-reading__who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.k-reading__sender {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.k-reading__name {
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-medium);
+}
+
+.k-reading__address,
+.k-reading__to {
+  color: var(--kaap-text-secondary);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.k-reading__dates {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--kaap-text-secondary);
+  font-family: var(--kaap-font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.k-reading__status {
+  color: var(--kaap-text-secondary);
+}
+
+/* Mail body: 15px with a 25.5px line. The contents come from kaap-render. */
+.k-mail {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 25.5px;
+}
+
+.k-mail--text {
+  margin: 0;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans);
+}
+
+/* A plain text is cut into blocks at line breaks: stacked, they read as one. */
+.k-mail__block {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Formatted mail is written for a light page: it gets the light tokens in
+ * both themes, so text without its own color stays readable. */
+.k-mail--paper {
+  padding: 20px 24px;
+  border: 1px solid var(--kaap-border-default);
+  border-radius: 12px;
+  background: var(--kaap-bg-elevated);
+  color: var(--kaap-text-primary);
+}
+
+.k-mail__html {
+  position: relative;
+  overflow: hidden;
+}
+
+.k-mail__html a {
+  color: var(--kaap-accent-default);
+}
+
+.k-mail__html img {
+  max-width: 100%;
+}
+
+.k-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.k-attachment {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px 10px 14px;
+  border: 1px solid var(--kaap-border-default);
+  border-radius: 12px;
+  background: var(--kaap-bg-surface);
+}
+
+.k-attachment__text {
+  display: flex;
+  flex-direction: column;
+}
+
+.k-attachment__name {
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-medium);
+}
+
+.k-attachment__size {
+  color: var(--kaap-text-secondary);
+  font-family: var(--kaap-font-mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.k-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100vh;
+  padding: 40px;
+  text-align: center;
+}
+
+.k-notice__title {
+  margin: 0;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-semibold);
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 30px;
+}
+
+.k-notice__text {
+  max-width: 520px;
+  margin: 0;
+  color: var(--kaap-text-secondary);
+  font-size: 15px;
+  line-height: 24px;
+}
+
+.k-notice__detail {
+  max-width: 640px;
+  text-align: left;
+}
+
+/* Link confirmation, drawn over the whole screen. */
+.k-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-overlay__backdrop {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--kaap-bg-sidebar);
+  opacity: 0.72;
+}
+
+.k-dialog {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 560px;
+  max-height: 100%;
+  padding: 28px;
+  overflow-y: auto;
+  border: 1px solid var(--kaap-border-strong);
+  border-radius: 16px;
+  background: var(--kaap-bg-elevated);
+}
+
+.k-dialog__title {
+  margin: 0;
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-sans-semibold);
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 26px;
+}
+
+.k-dialog__text {
+  margin: 0;
+  color: var(--kaap-text-secondary);
+}
+
+.k-dialog__host {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.k-dialog__label {
+  color: var(--kaap-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.k-dialog__domain {
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-mono-medium);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 28px;
+  word-break: break-all;
+}
+
+.k-dialog__url {
+  padding: 12px 14px;
+  border: 1px solid var(--kaap-border-default);
+  border-radius: 10px;
+  background: var(--kaap-bg-surface);
+  color: var(--kaap-text-primary);
+  font-family: var(--kaap-font-mono);
+  font-size: 12px;
+  line-height: 19px;
+  word-break: break-all;
+}
+
+.k-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
 }

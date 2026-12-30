@@ -185,6 +185,20 @@ pub fn SearchField(
     /// Called with the new query on each edit.
     #[props(default)]
     oninput: EventHandler<String>,
+    /// Takes keyboard focus when the field is mounted.
+    #[props(default)]
+    autofocus: bool,
+    /// Called for every key pressed in the field, before the screen sees it.
+    #[props(default)]
+    onkeydown: EventHandler<KeyboardEvent>,
+    /// Called when the reader clicks in the text itself: the field has focus
+    /// and the caret is where the click landed.
+    #[props(default)]
+    onentered: EventHandler<()>,
+    /// Called when the reader clicks on what is drawn over the field (icon,
+    /// placeholder, shortcut): the field did not take focus by itself.
+    #[props(default)]
+    onsurround: EventHandler<()>,
 ) -> Element {
     let input_class = classes(&[
         "k-search__input",
@@ -194,13 +208,15 @@ pub fn SearchField(
     let box_class = classes(&["k-search", flag(disabled, "is-disabled")]);
     let show_placeholder = value.is_empty() && !placeholder.is_empty();
     rsx! {
-        div { class: "{box_class}", role: "search",
-            if show_placeholder {
-                span { class: "k-search__placeholder", aria_hidden: "true", "{placeholder}" }
-            }
-            span { class: "k-search__icon",
-                Icon { name: IconName::MagnifyingGlass, color: Token::TextMuted, size: 18 }
-            }
+        div {
+            class: "{box_class}",
+            role: "search",
+            onclick: move |event| {
+                event.stop_propagation();
+                if !disabled {
+                    onsurround.call(());
+                }
+            },
             if disabled {
                 span {
                     class: "{input_class} k-search__input--static",
@@ -217,7 +233,30 @@ pub fn SearchField(
                     placeholder: "{placeholder}",
                     aria_label: "{label}",
                     aria_disabled: "false",
+                    autofocus: if autofocus { "true" },
                     oninput: move |event| oninput.call(event.value()),
+                    onkeydown: move |event| onkeydown.call(event),
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        onentered.call(());
+                    },
+                }
+            }
+            // After the field, so a sibling selector can recolor them while
+            // the field is being edited: its background is then light in both
+            // themes. The magnifier carries its color in its drawing, hence
+            // the twin.
+            if show_placeholder {
+                span { class: "k-search__placeholder", aria_hidden: "true", "{placeholder}" }
+            }
+            span { class: "k-search__icon",
+                Icon { name: IconName::MagnifyingGlass, color: Token::TextMuted, size: 18 }
+            }
+            span { class: "k-search__icon k-search__icon--active",
+                Icon {
+                    name: IconName::MagnifyingGlass,
+                    color: Token::FieldActiveMuted,
+                    size: 18,
                 }
             }
             if let Some(shortcut) = shortcut {

@@ -1,27 +1,30 @@
 //! Desktop binary entry point for KAAP using Dioxus Native.
 //!
 //! Role:
-//! Initializes tracing, configures the native desktop window titled `"KAAP"`,
-//! and launches the `kaap_ui::KaapRoot` Dioxus Native application without any
-//! fake mailbox data.
+//! Initializes tracing, builds the async runtime, wires the OS keyring, the
+//! encrypted profile and the IMAP provider into `kaap_desktop`, then opens the
+//! window. Everything else lives in the library of this crate.
 //!
 //! Allowed dependencies:
-//! `anyhow`, `dioxus`, `dioxus-native`, `kaap-core`, `kaap-render`,
-//! `kaap-secrets`, `kaap-store`, `kaap-ui`, `tokio`, `tracing`,
-//! `tracing-subscriber`.
+//! `anyhow`, `kaap-core`, `kaap-desktop`, `kaap-provider`, `kaap-provider-imap`,
+//! `kaap-secrets`, `kaap-store`, `tokio`, `tracing`, `tracing-subscriber`.
 //!
 //! Forbidden imports:
 //! Must not contain business domain rules or direct SQLite/MIME logic; those
 //! belong in `kaap-domain`, `kaap-core`, `kaap-store`, and `kaap-render`.
 
-use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use dioxus_native::{Config, WindowAttributes};
+use anyhow::Context as _;
 use kaap_core::SecretStore;
+use kaap_desktop::app::{AppContext, Opening};
+use kaap_desktop::backend::{Backend, SystemBrowser};
+use kaap_desktop::net::RemoteGate;
+use kaap_desktop::shell;
+use kaap_provider::ProviderAdapter;
+use kaap_provider_imap::ImapProvider;
 use kaap_secrets::KeyringSecretStore;
-use kaap_store::{StoreConfig, default_profile_db_path};
-use kaap_ui::KaapRoot;
+use kaap_store::default_profile_db_path;
 use tracing::info;
 
 fn main() -> anyhow::Result<()> {
@@ -30,19 +33,34 @@ fn main() -> anyhow::Result<()> {
         .map_err(|err| anyhow::anyhow!("failed to initialize tracing subscriber: {err}"))?;
     info!("Starting KAAP desktop shell");
 
-    let secret_store: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore::default());
-    let store_config = StoreConfig {
-        db_path: default_profile_db_path()?,
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("failed to start the async runtime")?;
+    let _guard = runtime.enter();
+
+    let db_path = default_profile_db_path().context("failed to resolve the profile path")?;
+    let secrets: Arc<dyn SecretStore> = Arc::new(KeyringSecretStore::default());
+    let opening: Opening = Box::pin(async move {
+        let provider_secrets = Arc::clone(&secrets);
+        Backend::open(
+            &db_path,
+            secrets.as_ref(),
+            Arc::new(SystemBrowser),
+            move |store| {
+                Arc::new(ImapProvider::new(store, provider_secrets)) as Arc<dyn ProviderAdapter>
+            },
+        )
+        .await
+    });
+
+    let (link_sender, link_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let context = AppContext {
+        runtime: runtime.handle().clone(),
+        gate: Arc::new(RemoteGate::default()),
+        opening: Arc::new(Mutex::new(Some(opening))),
+        links: Arc::new(Mutex::new(Some(link_receiver))),
     };
 
-    let contexts: Vec<Box<dyn Fn() -> Box<dyn Any> + Send + Sync>> = vec![
-        Box::new(move || Box::new(Arc::clone(&secret_store)) as Box<dyn Any>),
-        Box::new(move || Box::new(store_config.clone()) as Box<dyn Any>),
-    ];
-
-    let window_attributes = WindowAttributes::default().with_title("KAAP");
-    let config = Config::new().with_window_attributes(window_attributes);
-
-    dioxus_native::launch_cfg(KaapRoot, contexts, vec![Box::new(config)]);
-    Ok(())
+    shell::launch(context, link_sender)
 }

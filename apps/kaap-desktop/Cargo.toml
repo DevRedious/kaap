@@ -7,13 +7,32 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+blitz-dom = { workspace = true }
+blitz-html = { workspace = true }
+blitz-shell = { workspace = true }
+blitz-traits = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
+dioxus = { workspace = true }
 dioxus-native = { workspace = true }
 kaap-core = { workspace = true }
+kaap-domain = { workspace = true }
+kaap-provider = { workspace = true }
+kaap-provider-imap = { workspace = true }
+kaap-render = { workspace = true }
 kaap-secrets = { workspace = true }
 kaap-store = { workspace = true }
 kaap-ui = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+webbrowser = { workspace = true }
+
+[dev-dependencies]
+anyrender = { workspace = true }
+anyrender_vello_cpu = { workspace = true }
+blitz-paint = { workspace = true }
+keyboard-types = { workspace = true }
 
 [lints]
 workspace = true

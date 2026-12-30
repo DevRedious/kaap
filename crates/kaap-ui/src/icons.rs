@@ -14,8 +14,12 @@ use crate::theme::{ThemeMode, Token};
 pub enum IconName {
     /// Phosphor `archive`.
     Archive,
+    /// Phosphor `arrows-clockwise`.
+    ArrowsClockwise,
     /// Phosphor `at`.
     At,
+    /// Phosphor `caret-left`.
+    CaretLeft,
     /// Phosphor `caret-right`.
     CaretRight,
     /// Phosphor `check`.
@@ -24,6 +28,8 @@ pub enum IconName {
     CheckCircleFill,
     /// Phosphor `clock-counter-clockwise`.
     ClockCounterClockwise,
+    /// Phosphor `file-text`.
+    FileText,
     /// Phosphor `globe`.
     Globe,
     /// Phosphor `google-logo`.
@@ -50,6 +56,8 @@ pub enum IconName {
     ShieldCheck,
     /// Phosphor `shield-check-fill`.
     ShieldCheckFill,
+    /// Phosphor `sidebar-simple`.
+    SidebarSimple,
     /// Phosphor `star`.
     Star,
     /// Phosphor `star-fill`.
@@ -68,13 +76,16 @@ pub enum IconName {
 
 impl IconName {
     /// Every embedded icon, in alphabetical order.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::Archive,
+        Self::ArrowsClockwise,
         Self::At,
+        Self::CaretLeft,
         Self::CaretRight,
         Self::Check,
         Self::CheckCircleFill,
         Self::ClockCounterClockwise,
+        Self::FileText,
         Self::Globe,
         Self::GoogleLogo,
         Self::Image,
@@ -88,6 +99,7 @@ impl IconName {
         Self::Plus,
         Self::ShieldCheck,
         Self::ShieldCheckFill,
+        Self::SidebarSimple,
         Self::Star,
         Self::StarFill,
         Self::Trash,
@@ -102,11 +114,14 @@ impl IconName {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Archive => "archive",
+            Self::ArrowsClockwise => "arrows-clockwise",
             Self::At => "at",
+            Self::CaretLeft => "caret-left",
             Self::CaretRight => "caret-right",
             Self::Check => "check",
             Self::CheckCircleFill => "check-circle-fill",
             Self::ClockCounterClockwise => "clock-counter-clockwise",
+            Self::FileText => "file-text",
             Self::Globe => "globe",
             Self::GoogleLogo => "google-logo",
             Self::Image => "image",
@@ -120,6 +135,7 @@ impl IconName {
             Self::Plus => "plus",
             Self::ShieldCheck => "shield-check",
             Self::ShieldCheckFill => "shield-check-fill",
+            Self::SidebarSimple => "sidebar-simple",
             Self::Star => "star",
             Self::StarFill => "star-fill",
             Self::Trash => "trash",
@@ -133,13 +149,16 @@ impl IconName {
     const fn source(self) -> &'static str {
         match self {
             Self::Archive => include_str!("../assets/icons/archive.svg"),
+            Self::ArrowsClockwise => include_str!("../assets/icons/arrows-clockwise.svg"),
             Self::At => include_str!("../assets/icons/at.svg"),
+            Self::CaretLeft => include_str!("../assets/icons/caret-left.svg"),
             Self::CaretRight => include_str!("../assets/icons/caret-right.svg"),
             Self::Check => include_str!("../assets/icons/check.svg"),
             Self::CheckCircleFill => include_str!("../assets/icons/check-circle-fill.svg"),
             Self::ClockCounterClockwise => {
                 include_str!("../assets/icons/clock-counter-clockwise.svg")
             }
+            Self::FileText => include_str!("../assets/icons/file-text.svg"),
             Self::Globe => include_str!("../assets/icons/globe.svg"),
             Self::GoogleLogo => include_str!("../assets/icons/google-logo.svg"),
             Self::Image => include_str!("../assets/icons/image.svg"),
@@ -153,6 +172,7 @@ impl IconName {
             Self::Plus => include_str!("../assets/icons/plus.svg"),
             Self::ShieldCheck => include_str!("../assets/icons/shield-check.svg"),
             Self::ShieldCheckFill => include_str!("../assets/icons/shield-check-fill.svg"),
+            Self::SidebarSimple => include_str!("../assets/icons/sidebar-simple.svg"),
             Self::Star => include_str!("../assets/icons/star.svg"),
             Self::StarFill => include_str!("../assets/icons/star-fill.svg"),
             Self::Trash => include_str!("../assets/icons/trash.svg"),
@@ -173,6 +193,38 @@ impl IconName {
                 1,
             )
             .replace("currentColor", color)
+    }
+}
+
+const BRAND_MARK_DARK: &str = include_str!("../../../assets/brand/icon/kaap-icon-dark-32.svg");
+const BRAND_MARK_LIGHT: &str = include_str!("../../../assets/brand/icon/kaap-icon-light-32.svg");
+
+fn sized_mark(source: &str, size: u32) -> String {
+    source.replacen(
+        "width=\"32\" height=\"32\"",
+        &format!("width=\"{size}\" height=\"{size}\""),
+        1,
+    )
+}
+
+/// KAAP mark from the brand kit, in the variant matching the active theme.
+#[component]
+pub fn BrandMark(
+    /// Width and height in pixels.
+    #[props(default = 28)]
+    size: u32,
+) -> Element {
+    let dark = sized_mark(BRAND_MARK_DARK, size);
+    let light = sized_mark(BRAND_MARK_LIGHT, size);
+    rsx! {
+        span {
+            class: "k-icon",
+            style: "width: {size}px; height: {size}px;",
+            role: "img",
+            aria_label: "KAAP",
+            span { class: "k-icon__mode k-icon__mode--dark", dangerous_inner_html: "{dark}" }
+            span { class: "k-icon__mode k-icon__mode--light", dangerous_inner_html: "{light}" }
+        }
     }
 }
 

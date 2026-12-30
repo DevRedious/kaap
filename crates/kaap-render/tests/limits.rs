@@ -44,8 +44,9 @@ fn html_mail(body: &str) -> String {
 }
 
 /// Prepares a mail the way the application does, on a small stack, and
-/// checks it took a bounded time.
-fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
+/// returns it with the time the preparation took, waiting for its turn
+/// excluded.
+fn timed_prepare(raw: String) -> Result<(EmbeddedMail, Duration), Box<dyn std::error::Error>> {
     let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     let started = Instant::now();
     let mail = std::thread::Builder::new()
@@ -53,7 +54,12 @@ fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
         .spawn(move || prepare_eml_embedded(raw.as_bytes(), false))?
         .join()
         .map_err(|_| "the preparation panicked")??;
-    let elapsed = started.elapsed();
+    Ok((mail, started.elapsed()))
+}
+
+/// Prepares a mail and checks it took a bounded time.
+fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
+    let (mail, elapsed) = timed_prepare(raw)?;
     assert!(elapsed < PREPARATION_TIME, "prepared in {elapsed:?}");
     Ok(mail)
 }
@@ -537,10 +543,10 @@ fn the_preparation_time_grows_with_the_size_of_the_mail() {
 /// on the small stack of a worker thread.
 fn time_to_prepare(prefix: &str, fill: &str, suffix: &str, bytes: usize) -> Duration {
     let body = format!("{prefix}{}{suffix}", fill.repeat(bytes / fill.len()));
-    let started = Instant::now();
-    let prepared = prepare(html_mail(&body));
-    assert!(prepared.is_ok(), "{fill}: {:?}", prepared.err());
-    started.elapsed()
+    match timed_prepare(html_mail(&body)) {
+        Ok((_, elapsed)) => elapsed,
+        Err(error) => panic!("{fill}: {error}"),
+    }
 }
 
 /// Checks that four times the bytes take about four times the time, not
@@ -623,30 +629,20 @@ fn a_tag_crowded_with_attributes_never_reaches_the_parser() -> TestResult {
             attributes.concat()
         ),
     ] {
-        let started = Instant::now();
-        let mail = prepare(html_mail(&body))?;
+        let (mail, elapsed) = timed_prepare(html_mail(&body))?;
         assert_eq!(mail.html_refusal, Some(HtmlRefusal::TooComplex));
         assert!(mail.plain_text.contains("Crowded words"));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     }
     // In a style sheet the same bytes are not a tag: the sheet is dropped
     // before the parser, and the mail is displayed.
-    let started = Instant::now();
     let sheet = format!(
         "<style><i {}></style><p>Sheet words</p>",
         attributes.concat()
     );
-    let mail = prepare(html_mail(&sheet))?;
+    let (mail, elapsed) = timed_prepare(html_mail(&sheet))?;
     assert_eq!(mail.html.trim_end(), "<p>Sheet words</p>");
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     // As many attributes as a tag may have: displayed.
     let allowed: Vec<String> = (0..120)
         .map(|index| format!("data-a{index}=\"1\" "))

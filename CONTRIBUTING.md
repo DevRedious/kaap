@@ -8,8 +8,9 @@ KAAP is built as a Rust Cargo workspace following hexagonal architecture. Read [
 
 ## Engineering Rules
 
-- Keep source code, file names, identifiers, and Conventional Commit messages in English.
-- Write all documentation under `docs/` in French, without em-dashes.
+- Write everything tied to this repository in English: code, comments, tests, file names, identifiers, Conventional Commit messages, documentation, ADRs, pull request titles and descriptions, and issues.
+- Only three things stay in French: texts displayed to the user inside KAAP (the French UI labels such as `crates/kaap-ui/src/inbox/labels.rs`, the strings shown on screen, the notices built in `apps/kaap-desktop`), test data whose purpose is to check accents, and the maintainer's private reports.
+- Never use em-dashes in any text.
 - Respect hexagonal boundaries enforced by `cargo run -p xtask -- check-arch`:
   - `kaap-domain` must stay pure (no I/O, async runtime, database, keyring, or UI crates).
   - `kaap-render` must not depend on `kaap-ui`, `dioxus`, `dioxus-native`, or `blitz-shell`.

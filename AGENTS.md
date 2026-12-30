@@ -4,9 +4,9 @@ Permanent engineering and workflow rules for **KAAP**, a local-first, cross-plat
 
 ## Language and Formatting
 
-- **Code and Git**: Write all source code, file names, identifiers, and commit messages in English.
+- **English everywhere**: Everything tied to this repository is written in English: code, comments, tests, file names, identifiers, commit messages, documentation, ADRs, pull request titles and descriptions, and issues.
+- **Exceptions**: Only three things stay in French: texts displayed to the user inside KAAP (the French UI labels such as `crates/kaap-ui/src/inbox/labels.rs`, the strings shown on screen, the notices built in `apps/kaap-desktop`), test data whose purpose is to check accents, and the maintainer's private reports.
 - **Commits**: Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification (e.g., `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`).
-- **Documentation**: Write all documentation under `docs/` in French.
 - **Typography**: Never use em-dashes in any text.
 
 ## Integrity and Security

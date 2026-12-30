@@ -39,6 +39,43 @@ ignore = [
         "atspi-connection@0.6.0",
         "atspi-proxies@0.6.0",
     ] },
+    # RUSTSEC-2026-0740 (zbus: one message can cut a program off from D-Bus, make it panic or use
+    #   up its memory):
+    # Path: kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus 4.4.0
+    # Reason: local denial of service (bus connection cut, panic, memory), limited to the AT-SPI2
+    #   accessibility bridge on the session bus under Linux. It takes a local peer allowed to send
+    #   messages on that bus; it is not reachable from a mail. No fixed 4.x release exists and
+    #   blitz-shell 0.2.3 allows no compatible update. The 5.x branch used by the keyring
+    #   (keyring -> secret-service) is fixed in 5.19.2 in Cargo.lock.
+    #   The exception is limited to the direct dependents of zbus 4.4.0: any other crate pulling
+    #   an affected version makes the check fail again.
+    # review no later than 2027-03-01
+    { id = "RUSTSEC-2026-0740", allow = [
+        "accesskit_unix@0.13.1",
+        "atspi-common@0.6.0",
+        "atspi-connection@0.6.0",
+        "atspi-proxies@0.6.0",
+    ] },
+    # RUSTSEC-2026-0741 (zvariant: untrusted data can use up memory or cause a panic):
+    # Path: same as above, zvariant 4.2.0 being the serialization crate of zbus 4.4.0
+    #   (-> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus 4.4.0 -> zvariant 4.2.0).
+    # Reason: local denial of service (memory, panic) on data received over D-Bus by the AT-SPI2
+    #   accessibility bridge under Linux. It is not reachable from a mail. No fixed 4.x release
+    #   exists. The 5.x branch used by the keyring is fixed in 5.15.2 in Cargo.lock.
+    #   The exception is limited to the direct dependents of zvariant 4.2.0: any other crate
+    #   pulling an affected version makes the check fail again.
+    # review no later than 2027-03-01
+    { id = "RUSTSEC-2026-0741", allow = [
+        "accesskit_atspi_common@0.10.1",
+        "atspi-common@0.6.0",
+        "atspi-proxies@0.6.0",
+        "zbus@4.4.0",
+        "zbus-lockstep@0.4.4",
+        "zbus-lockstep-macros@0.4.4",
+        "zbus_names@3.0.0",
+        "zbus_xml@4.0.0",
+    ] },
 ]
 
 [licenses]

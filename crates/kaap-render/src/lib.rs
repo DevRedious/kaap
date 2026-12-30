@@ -19,6 +19,7 @@
 pub mod limits;
 mod shape;
 mod structure;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -441,6 +442,12 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Result<Fragment, HtmlRe
         return Err(HtmlRefusal::TooLarge);
     }
     let (without_styles, _dropped_styles) = extract_style_blocks(input);
+    let without_styles = reveal_unclosed_hidden_content(&without_styles);
+    // The parser compares every attribute of a tag with all those before:
+    // a tag crowded with attributes never reaches it.
+    if tags::has_crowded_tag(&without_styles, limits::MAX_TAG_ATTRIBUTES) {
+        return Err(HtmlRefusal::TooComplex);
+    }
     // What the parser of the sanitizer would build, before it builds it: a
     // short fragment can make it build millions of elements.
     shape::measure(
@@ -458,6 +465,7 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Result<Fragment, HtmlRe
 
     let html = AmmoniaBuilder::empty()
         .tags(allowed_html_tags())
+        .clean_content_tags(HashSet::from(HIDDEN_CONTENT_TAGS))
         .tag_attributes(allowed_tag_attributes())
         .generic_attributes(HashSet::from(["style", "dir", "lang"]))
         .filter_style_properties(allowed_style_properties())
@@ -693,6 +701,81 @@ pub fn build_blitz_document(prepared: &PreparedMail) -> (HtmlDocument, Arc<Local
     (doc, net_provider)
 }
 
+/// Elements whose text is never part of what a mail shows: the sanitizer
+/// removes them with everything they hold. Any other unknown element is
+/// removed alone, and its text is kept.
+const HIDDEN_CONTENT_TAGS: [&str; 9] = [
+    "iframe", "noembed", "noframes", "noscript", "script", "style", "template", "textarea", "title",
+];
+
+/// Hidden elements a mail may open and never close. An HTML parser then
+/// hides everything up to the end of the mail. Their opening tag is dropped
+/// instead, so the body that follows is displayed. `script` and `style` are
+/// not in the list: what follows them is code, not text to read.
+const REOPENED_TAGS: [&str; 7] = [
+    "iframe", "noembed", "noframes", "noscript", "template", "textarea", "title",
+];
+
+/// Drops the opening tag of hidden elements that are never closed, and the
+/// opening of a comment that is never closed.
+///
+/// Each search starts where the previous one ended and none is repeated: the
+/// time is proportional to the size of the mail, times the handful of names
+/// looked for.
+fn reveal_unclosed_hidden_content(html: &str) -> std::borrow::Cow<'_, str> {
+    let lower = html.to_ascii_lowercase();
+    // Without a `>` there is no tag to drop at all.
+    let last_tag_end = lower.rfind('>');
+    // Byte ranges to drop, found on the lower-case copy: ASCII case changes
+    // keep every position.
+    let mut dropped: Vec<(usize, usize)> = Vec::new();
+    for name in REOPENED_TAGS {
+        let closed_until = lower.rfind(&format!("</{name}")).unwrap_or(0);
+        let opening = format!("<{name}");
+        let mut from = closed_until;
+        while last_tag_end.is_some_and(|last| from < last)
+            && let Some(found) = lower[from..].find(&opening)
+        {
+            let start = from + found;
+            let after = start + opening.len();
+            from = after;
+            let is_tag = lower[after..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_whitespace() || next == '>' || next == '/');
+            if !is_tag {
+                continue;
+            }
+            let Some(end) = lower[after..].find('>') else {
+                break;
+            };
+            dropped.push((start, after + end + 1));
+            // What lies before that `>` is inside the tag just dropped: the
+            // search never comes back to it.
+            from = after + end + 1;
+        }
+    }
+    let commented_until = lower.rfind("-->").unwrap_or(0);
+    if let Some(found) = lower[commented_until..].find("<!--") {
+        let start = commented_until + found;
+        dropped.push((start, start + 4));
+    }
+    if dropped.is_empty() {
+        return html.into();
+    }
+    dropped.sort_unstable();
+    let mut out = String::with_capacity(html.len());
+    let mut position = 0;
+    for (start, end) in dropped {
+        if start >= position {
+            out.push_str(&html[position..start]);
+            position = end;
+        }
+    }
+    out.push_str(&html[position..]);
+    out.into()
+}
+
 fn allowed_html_tags() -> HashSet<&'static str> {
     [
         "a",
@@ -772,6 +855,9 @@ fn allowed_style_properties() -> HashSet<&'static str> {
         "color",
         "display",
         "flex-direction",
+        // The shorthand is kept whole: Blitz reads it, and it carries the
+        // size, the weight and the line height of most mails.
+        "font",
         "font-family",
         "font-size",
         "font-style",
@@ -791,6 +877,10 @@ fn allowed_style_properties() -> HashSet<&'static str> {
         "max-width",
         "min-height",
         "min-width",
+        // With `overflow` and `visibility`, what a mail hides without
+        // `display: none`, such as its preview text, stays hidden.
+        "opacity",
+        "overflow",
         "padding",
         "padding-bottom",
         "padding-left",
@@ -800,6 +890,7 @@ fn allowed_style_properties() -> HashSet<&'static str> {
         "text-decoration",
         "text-transform",
         "vertical-align",
+        "visibility",
         "white-space",
         "width",
     ]
@@ -866,6 +957,10 @@ fn sanitize_document(input: &str, allow_remote: bool) -> Option<String> {
         return None;
     }
     let (without_styles, extracted_styles) = extract_style_blocks(input);
+    let without_styles = reveal_unclosed_hidden_content(&without_styles);
+    if tags::has_crowded_tag(&without_styles, limits::MAX_TAG_ATTRIBUTES) {
+        return None;
+    }
     shape::measure(&without_styles, limits::MAX_RAW_ELEMENTS, limits::MAX_DEPTH)?;
     let filtered_styles: Vec<String> = extracted_styles
         .into_iter()
@@ -877,6 +972,7 @@ fn sanitize_document(input: &str, allow_remote: bool) -> Option<String> {
 
     let cleaned_body = AmmoniaBuilder::empty()
         .tags(allowed_html_tags())
+        .clean_content_tags(HashSet::from(HIDDEN_CONTENT_TAGS))
         .tag_attributes(allowed_tag_attributes())
         .generic_attributes(HashSet::from(["class", "id", "style", "dir", "lang"]))
         .filter_style_properties(allowed_style_properties())

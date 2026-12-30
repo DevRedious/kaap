@@ -22,6 +22,7 @@ pub mod app;
 pub mod backend;
 pub mod format;
 pub mod link;
+pub mod logging;
 pub mod net;
 pub mod shell;
 pub mod state;

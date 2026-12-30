@@ -203,6 +203,8 @@ impl Tree {
 pub(crate) fn repair(html: &str) -> Repaired {
     let mut tree = parse(html);
     fix(&mut tree);
+    apply_cell_padding(&mut tree);
+    frame_percent_tables(&mut tree);
     write(&tree, html.len())
 }
 
@@ -276,7 +278,7 @@ fn parse(html: &str) -> Tree {
             // Blitz reads nested functions with one call per level.
             if element
                 .attr("style")
-                .is_some_and(crate::css_nested_too_deep)
+                .is_some_and(|style| style.trim().is_empty() || crate::css_nested_too_deep(style))
             {
                 element.remove_attr("style");
             }
@@ -760,6 +762,13 @@ fn settle_cell(element: &mut Element) {
 
 /// Settles what an element says about itself, given the role of its parent.
 fn settle(element: &mut Element, parent: Role) {
+    // A mail may clip or show what it holds, not put scroll bars in itself.
+    element.retain_declarations("overflow", |value| {
+        matches!(
+            value.split('!').next().unwrap_or_default().trim(),
+            "hidden" | "visible" | "clip"
+        )
+    });
     settle_display(element, parent);
     settle_alignment(element);
     settle_cell(element);
@@ -798,6 +807,95 @@ fn fix(tree: &mut Tree) {
             limit_spans(tree, &fixed);
         }
         tree.set_children(id, fixed);
+    }
+}
+
+/// Blitz does not read `cellpadding`: its cells keep the padding of one
+/// pixel of its style sheet, even for `cellpadding="0"`. The padding is
+/// written on each cell of the table, before the style of the cell, which
+/// keeps the last word.
+fn apply_cell_padding(tree: &mut Tree) {
+    for table in 1..tree.nodes.len() {
+        let Some(padding) = tree
+            .element(table)
+            .filter(|element| element.name == "table")
+            .and_then(|element| element.attr("cellpadding"))
+            .and_then(|value| value.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // The cells of this table: under its rows, themselves under the
+        // table or one of its row groups. Never those of a table inside.
+        let mut cells = Vec::new();
+        let mut parts = vec![table];
+        while let Some(part) = parts.pop() {
+            let Some(Node::Element(_, children)) = tree.nodes.get(part) else {
+                continue;
+            };
+            for child in children {
+                match tree.element(*child).map(|element| element.name.as_str()) {
+                    Some("thead" | "tbody" | "tfoot" | "tr") => parts.push(*child),
+                    Some("td" | "th") => cells.push(*child),
+                    _ => {}
+                }
+            }
+        }
+        for cell in cells {
+            if let Some(element) = tree.element_mut(cell) {
+                let style = element.attr("style").unwrap_or_default();
+                let padded = format!("padding:{padding}px;{style}");
+                element.set_attr("style", padded.trim_end_matches(';').to_string());
+            }
+        }
+    }
+}
+
+/// Whether the element is a table whose width is a percentage.
+fn is_percent_table(element: &Element) -> bool {
+    element.role() == Role::Table
+        && (element
+            .attr("width")
+            .is_some_and(|width| width.trim().ends_with('%'))
+            || element
+                .declared("width")
+                .last()
+                .is_some_and(|width| width.contains('%')))
+}
+
+/// Whether the element lays out its children as blocks, one under the other.
+fn stacks_blocks(element: &Element) -> bool {
+    match element.display().as_deref() {
+        None => element.flow() == Flow::Block,
+        Some("block" | "list-item" | "flow-root" | "table-cell" | "inline-block") => true,
+        Some(_) => false,
+    }
+}
+
+/// Blitz measures the percentage width of a table against the whole box of
+/// its parent, padding and borders included: a `width="100%"` table in a
+/// padded cell is wider than the cell. A plain block around the table takes
+/// the width left inside the parent, and the percentage is measured against
+/// that block.
+fn frame_percent_tables(tree: &mut Tree) {
+    for parent in 1..tree.nodes.len() {
+        let framed = tree
+            .element(parent)
+            .is_some_and(|element| stacks_blocks(element) && element.role() != Role::Hidden);
+        if !framed {
+            continue;
+        }
+        let children = tree.take_children(parent);
+        let children = children
+            .into_iter()
+            .map(|child| {
+                if tree.element(child).is_some_and(is_percent_table) {
+                    tree.add(Node::Element(Element::new("div", ""), vec![child]))
+                } else {
+                    child
+                }
+            })
+            .collect();
+        tree.set_children(parent, children);
     }
 }
 

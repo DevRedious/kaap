@@ -6,6 +6,7 @@
 //! a window or the network.
 
 use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kaap_render::limits::{
@@ -22,9 +23,15 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// on worker threads of 2 MiB; half of it must be plenty.
 const PREPARATION_STACK: usize = 1024 * 1024;
 
-/// Longest preparation accepted for one mail, in a debug build on a busy
-/// machine. The slowest mail here takes less than a second.
-const PREPARATION_TIME: Duration = Duration::from_secs(20);
+/// Longest preparation accepted for one mail, in a debug build on a slow
+/// machine. The slowest mail here takes about two seconds on the machine it
+/// was written on, and ten times that on a shared Windows runner.
+const PREPARATION_TIME: Duration = Duration::from_secs(60);
+
+/// One preparation is timed at a time: the tests of this file run on several
+/// threads, and megabytes of mail prepared side by side slow each other down
+/// by what the others happen to be doing.
+static TIMING: Mutex<()> = Mutex::new(());
 
 /// Levels of the mails nested far beyond any limit.
 const HUGE: usize = 100_000;
@@ -37,15 +44,22 @@ fn html_mail(body: &str) -> String {
 }
 
 /// Prepares a mail the way the application does, on a small stack, and
-/// checks it took a bounded time.
-fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
+/// returns it with the time the preparation took, waiting for its turn
+/// excluded.
+fn timed_prepare(raw: String) -> Result<(EmbeddedMail, Duration), Box<dyn std::error::Error>> {
+    let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     let started = Instant::now();
     let mail = std::thread::Builder::new()
         .stack_size(PREPARATION_STACK)
         .spawn(move || prepare_eml_embedded(raw.as_bytes(), false))?
         .join()
         .map_err(|_| "the preparation panicked")??;
-    let elapsed = started.elapsed();
+    Ok((mail, started.elapsed()))
+}
+
+/// Prepares a mail and checks it took a bounded time.
+fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
+    let (mail, elapsed) = timed_prepare(raw)?;
     assert!(elapsed < PREPARATION_TIME, "prepared in {elapsed:?}");
     Ok(mail)
 }
@@ -192,18 +206,39 @@ fn newsletter(levels: usize) -> String {
 }
 
 #[test]
-fn ordinary_newsletters_with_deep_tables_are_not_touched() -> TestResult {
+fn ordinary_newsletters_with_deep_tables_only_gain_a_block_around_each_table() -> TestResult {
     for levels in [30, 40, 50] {
         let body = newsletter(levels);
         let mail = prepare(html_mail(&body))?;
         assert_eq!(mail.html_refusal, None);
-        // Not a byte differs: nothing was flattened, wrapped or dropped.
-        assert_eq!(mail.html.trim_end(), body, "{levels} levels of tables");
-        assert!(depth_of(&mail.html) > 4 * levels);
+        // Nothing is flattened, wrapped in a cell or dropped. The only
+        // changes are the two Blitz needs: a block around a table sized in
+        // percent when it sits in a cell, and `cellpadding` written on the
+        // cells.
+        assert_eq!(mail.html.matches("<div><table").count(), levels - 1);
+        let plain = mail
+            .html
+            .trim_end()
+            .replace("<div><table", "<table")
+            .replace("</table></div>", "</table>")
+            .replace("padding:0px;padding:2px", "padding:2px")
+            .replace(" style=\"padding:0px\"", "");
+        assert_eq!(plain, body, "{levels} levels of tables");
+        assert!(depth_of(&mail.html) > 5 * levels - 5);
     }
-    // The deepest mail that fits is left alone too.
+    // The deepest mail that fits is left alone.
     let body = nested("<div>", "</div>", MAX_DEPTH);
     assert_eq!(prepare(html_mail(&body))?.html.trim_end(), body);
+    // So is a mail of nothing but tables, as deep as the limit allows, with
+    // a block around each: it is still displayed formatted.
+    let tables = nested(
+        "<table width=\"100%\"><tbody><tr><td>",
+        "</td></tr></tbody></table>",
+        MAX_DEPTH / 4,
+    );
+    let mail = prepare(html_mail(&tables))?;
+    assert_eq!(mail.html_refusal, None);
+    assert_eq!(mail.html.matches("<div>").count(), MAX_DEPTH / 4 - 1);
     Ok(())
 }
 
@@ -486,6 +521,7 @@ fn the_preparation_time_grows_with_the_size_of_the_mail() {
         let raw = html_mail(&block.repeat(blocks));
         (0..5)
             .map(|_| {
+                let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
                 let started = Instant::now();
                 let mail = prepare_eml_embedded(raw.as_bytes(), false);
                 assert!(mail.is_ok_and(|mail| mail.html_refusal.is_none()));
@@ -501,4 +537,161 @@ fn the_preparation_time_grows_with_the_size_of_the_mail() {
         large < small * 8 * 3,
         "{small:?} for one size, {large:?} for eight times as much"
     );
+}
+
+/// Time to prepare a mail whose HTML part is `fill` repeated up to `bytes`,
+/// on the small stack of a worker thread.
+fn time_to_prepare(prefix: &str, fill: &str, suffix: &str, bytes: usize) -> Duration {
+    let body = format!("{prefix}{}{suffix}", fill.repeat(bytes / fill.len()));
+    match timed_prepare(html_mail(&body)) {
+        Ok((_, elapsed)) => elapsed,
+        Err(error) => panic!("{fill}: {error}"),
+    }
+}
+
+/// Checks that four times the bytes take about four times the time, not
+/// sixteen: the fixed cost of a preparation is left out of the comparison.
+fn assert_proportional(name: &str, prefix: &str, fill: &str, suffix: &str) {
+    let large = MAX_HTML_BYTES - 4096;
+    let small = large / 4;
+    let quick = time_to_prepare(prefix, fill, suffix, small);
+    let slow = time_to_prepare(prefix, fill, suffix, large);
+    assert!(
+        slow < quick * 4 * 3 + Duration::from_millis(500),
+        "{name}: {quick:?} for {small} bytes, {slow:?} for {large}"
+    );
+}
+
+#[test]
+fn hidden_elements_opened_without_end_are_read_in_one_pass() {
+    // Every element whose opening tag may be dropped, written in the ways
+    // that made each occurrence read the rest of the mail again.
+    for name in [
+        "title", "textarea", "noscript", "template", "iframe", "noembed", "noframes",
+    ] {
+        let upper = name.to_ascii_uppercase();
+        let cases = [
+            // Never a `>`: nothing is a tag.
+            (String::new(), format!("<{name} "), String::new()),
+            (String::new(), format!("<{upper}"), String::new()),
+            // A single `>`, at the very end: one tag as long as the mail.
+            (
+                String::new(),
+                format!("<{name} "),
+                ">Body words".to_string(),
+            ),
+            // Opened again and again, never closed.
+            (String::new(), format!("<{name}>word "), String::new()),
+            (
+                String::new(),
+                format!("<{upper} lang=\"en\">word "),
+                String::new(),
+            ),
+            // Closed each time.
+            (
+                String::new(),
+                format!("<{name}>word</{name}>"),
+                "<p>Body words</p>".to_string(),
+            ),
+            // Closed once at the start, then opened without end.
+            (
+                format!("<{name}>a</{upper}>"),
+                format!("<{name}>word "),
+                String::new(),
+            ),
+        ];
+        for (prefix, fill, suffix) in cases {
+            assert_proportional(&fill, &prefix, &fill, &suffix);
+        }
+    }
+    // Comments opened without end, with and without a closed one before.
+    assert_proportional("comments", "", "<!-- word ", "");
+    assert_proportional("comments after one", "<!-- a -->", "<!--", "");
+    assert_proportional("comment ends", "", "-->", "");
+    assert_proportional("style opened", "", "<style ", "");
+    assert_proportional("styles never closed", "", "<style>a{} ", "");
+    assert_proportional("images by cid", "", "<img src=\"cid:none\">", "");
+}
+
+#[test]
+fn a_tag_crowded_with_attributes_never_reaches_the_parser() -> TestResult {
+    // The HTML parser compares each attribute with all those before it:
+    // this tag alone took it 38 seconds.
+    let attributes: Vec<String> = (0..(MAX_HTML_BYTES - 4096) / 9)
+        .map(|index| format!("a{index:07} "))
+        .collect();
+    for body in [
+        format!("<div {}>Crowded words</div>", attributes.concat()),
+        format!("<p>Crowded words</p></p {}>", attributes.concat()),
+        format!("<xmp><i {}></xmp><p>Crowded words</p>", attributes.concat()),
+        format!(
+            "<title>\"</title><i {}><p>Crowded words</p>",
+            attributes.concat()
+        ),
+    ] {
+        let (mail, elapsed) = timed_prepare(html_mail(&body))?;
+        assert_eq!(mail.html_refusal, Some(HtmlRefusal::TooComplex));
+        assert!(mail.plain_text.contains("Crowded words"));
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    }
+    // In a style sheet the same bytes are not a tag: the sheet is dropped
+    // before the parser, and the mail is displayed.
+    let sheet = format!(
+        "<style><i {}></style><p>Sheet words</p>",
+        attributes.concat()
+    );
+    let (mail, elapsed) = timed_prepare(html_mail(&sheet))?;
+    assert_eq!(mail.html.trim_end(), "<p>Sheet words</p>");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    // As many attributes as a tag may have: displayed.
+    let allowed: Vec<String> = (0..120)
+        .map(|index| format!("data-a{index}=\"1\" "))
+        .collect();
+    let mail = prepare(html_mail(&format!(
+        "<p {}>Plain words</p>",
+        allowed.concat()
+    )))?;
+    assert_eq!(mail.html_refusal, None);
+    assert_eq!(mail.html.trim_end(), "<p>Plain words</p>");
+    Ok(())
+}
+
+#[test]
+fn cell_padding_and_table_frames_cost_what_the_mail_weighs() {
+    // Many cells in padded tables, and tables sized in percent in padded
+    // cells: the two rewrites made for Blitz.
+    let rows = |count: usize| {
+        format!(
+            "<table width=\"100%\" cellpadding=\"4\">{}</table>",
+            "<tr><td>a</td><td style=\"padding:0\">b</td></tr>".repeat(count)
+        )
+    };
+    let nested = |count: usize| {
+        "<div style=\"padding:4px\"><table width=\"100%\" cellpadding=\"2\"><tr><td>\
+         <table style=\"width:50%\"><tr><td>a</td></tr></table></td></tr></table></div>"
+            .repeat(count)
+    };
+    for (name, small, large) in [
+        ("cells", rows(750), rows(6_000)),
+        ("framed tables", nested(200), nested(1_600)),
+    ] {
+        let best_of = |body: &str| {
+            let raw = html_mail(body);
+            (0..5)
+                .map(|_| {
+                    let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+                    let started = Instant::now();
+                    let mail = prepare_eml_embedded(raw.as_bytes(), false);
+                    assert!(mail.is_ok_and(|mail| mail.html_refusal.is_none()), "{name}");
+                    started.elapsed()
+                })
+                .min()
+                .unwrap_or_default()
+        };
+        let (quick, slow) = (best_of(&small), best_of(&large));
+        assert!(
+            slow < quick * 8 * 3,
+            "{name}: {quick:?} for one size, {slow:?} for eight times as much"
+        );
+    }
 }

@@ -23,6 +23,11 @@ pub const MAX_RAW_ELEMENTS: usize = 40_000;
 /// needs no stack, but its work grows with the depth times the size.
 pub const MAX_RAW_DEPTH: usize = 1_024;
 
+/// Attributes of a single tag of the raw HTML part. The HTML parser compares
+/// each attribute with all those before it: a tag with a hundred thousand
+/// attributes takes it half a minute.
+pub const MAX_TAG_ATTRIBUTES: usize = 128;
+
 /// Number of elements of a displayed message.
 pub const MAX_ELEMENTS: usize = 20_000;
 
@@ -35,9 +40,10 @@ pub const MAX_DEPTH: usize = 256;
 pub const GRID_DEPTH_COST: usize = 4;
 
 /// Depth Blitz may reach when it reads the displayed fragment again. The
-/// repairs made for Blitz add levels to a broken table; a fragment that
+/// repairs made for Blitz add levels: cells around what is lost in a broken
+/// table, and a block around each table sized in percent. A fragment that
 /// would go beyond this is not displayed formatted.
-pub const MAX_PARSED_DEPTH: usize = 320;
+pub const MAX_PARSED_DEPTH: usize = 384;
 
 /// Text of a displayed HTML message, in bytes, markup excluded.
 pub const MAX_HTML_TEXT_BYTES: usize = 256 * 1024;

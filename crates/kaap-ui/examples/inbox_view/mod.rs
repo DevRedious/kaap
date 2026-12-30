@@ -162,6 +162,69 @@ pub fn text_reading() -> ReadingView {
     }))
 }
 
+/// Title of [`CARD_MAIL`], written in its `<title>`: it must never be displayed.
+pub const CARD_MAIL_TITLE: &str = "Order 4821 confirmed (page title)";
+
+/// Preview text of [`CARD_MAIL`], hidden without `display: none`.
+pub const CARD_MAIL_PREVIEW: &str = "Your order is on its way, preview text.";
+
+/// A transactional mail as mail services write them: a bordered card, a
+/// title set with the `font` shorthand, a label and value table as wide as
+/// the padded cell it sits in, a colored callout with rounded corners and a
+/// footer.
+pub const CARD_MAIL: &str = concat!(
+    "From: Atelier Nord <orders@example.org>\r\n",
+    "To: Morgan <morgan@example.org>\r\n",
+    "Subject: Your order 4821 is confirmed\r\n",
+    "MIME-Version: 1.0\r\n",
+    "Content-Type: text/html; charset=utf-8\r\n\r\n",
+    "<!DOCTYPE html><html><head><title>Order 4821 confirmed (page title)</title>",
+    "<meta name=\"viewport\" content=\"width=device-width\"></head>",
+    "<body style=\"margin:0;background:#f4f5f7\">",
+    "<div style=\"max-height:0;overflow:hidden;opacity:0;visibility:hidden;font-size:1px;line-height:1px\">",
+    "Your order is on its way, preview text.</div>",
+    "<!--[if mso]><table><tr><td>Only for Outlook</td></tr></table><![endif]-->",
+    "<div style=\"max-width:560px;margin:0 auto;border:1px solid #d9dde3;border-radius:12px;background:#ffffff\">",
+    "<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\"><tr>",
+    "<td style=\"padding:32px\">",
+    "<h1 style=\"margin:0 0 16px 0;color:#14171c;",
+    "font:600 22px/1.3 'Marque',-apple-system,'Segoe UI',Roboto,Arial,sans-serif\">",
+    "Your order is confirmed</h1>",
+    "<p style=\"margin:0 0 20px 0;color:#3a404a;font:400 15px/1.5 'Marque',Arial,sans-serif\">",
+    "Hello Morgan, thank you for your order. Here is what we are preparing for you.</p>",
+    "<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-top:1px solid #e6e8ec\">",
+    "<tr><td width=\"40%\" style=\"padding:10px 0;color:#6b7280;border-bottom:1px solid #e6e8ec\">Order number</td>",
+    "<td style=\"padding:10px 0;color:#14171c;border-bottom:1px solid #e6e8ec\" align=\"right\">4821</td></tr>",
+    "<tr><td style=\"padding:10px 0;color:#6b7280;border-bottom:1px solid #e6e8ec\">Delivery</td>",
+    "<td style=\"padding:10px 0;color:#14171c;border-bottom:1px solid #e6e8ec\" align=\"right\">Thursday, by courier</td></tr>",
+    "<tr><td style=\"padding:10px 0;color:#6b7280;border-bottom:1px solid #e6e8ec\">Total</td>",
+    "<td style=\"padding:10px 0;color:#14171c;border-bottom:1px solid #e6e8ec;font-weight:700\" align=\"right\">86.40 EUR</td></tr>",
+    "</table>",
+    "<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin-top:24px\"><tr>",
+    "<td style=\"padding:14px 18px;background:#e7f5ee;border-left:4px solid #1f9d63;border-radius:0 8px 8px 0;color:#14532d\">",
+    "Callout: you can change the delivery address until Wednesday noon.</td></tr></table>",
+    "<p style=\"margin:24px 0 0 0;color:#6b7280;font:400 12px/18px Arial,sans-serif\">",
+    "Atelier Nord, 12 Example Street. This message was written for the tests of KAAP.</p>",
+    "</td></tr></table></div></body></html>\r\n",
+);
+
+/// Reading pane for [`CARD_MAIL`].
+#[must_use]
+pub fn card_reading() -> ReadingView {
+    let mail = prepare_eml_embedded(CARD_MAIL.as_bytes(), false)
+        .unwrap_or_else(|err| panic!("test message must parse: {err}"));
+    ReadingView::Ready(Box::new(MessageView {
+        header: header(
+            "Atelier Nord",
+            "orders@example.org",
+            "Your order 4821 is confirmed",
+        ),
+        body: MailBody::from_embedded(&mail, false),
+        remote: RemoteContent::None,
+        attachments: Vec::new(),
+    }))
+}
+
 /// Reading pane for any raw message, prepared like real mail.
 ///
 /// # Panics

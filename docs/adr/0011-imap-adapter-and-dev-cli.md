@@ -1,60 +1,60 @@
-# 0011 : Adaptateur IMAP (`kaap-provider-imap`) et CLI développeur (`kaap-cli`)
+# 0011: IMAP adapter (`kaap-provider-imap`) and developer CLI (`kaap-cli`)
 
-- **Statut** : Accepté
-- **Date** : 2026-12-21
+- **Status**: Accepted
+- **Date**: 2026-12-21
 
-## Contexte et problème
+## Context and problem
 
-La feuille de route (v0.1) exige un premier adaptateur fournisseur complet pour la synchronisation IMAP entrante, respectant l'architecture hexagonale (ADR-0005), le runtime Tokio (ADR-0003), la persistance SQLCipher (ADR-0004) et le trousseau OS (ADR-0006).
+The roadmap (v0.1) requires a first complete provider adapter for inbound IMAP synchronization, respecting the hexagonal architecture (ADR-0005), the Tokio runtime (ADR-0003), SQLCipher persistence (ADR-0004) and the OS keyring (ADR-0006).
 
-Contraintes retenues :
+Constraints adopted:
 
-- Aucune dépendance à OpenSSL sur la couche réseau IMAP et aucune connexion en clair acceptée (`IMAPS` TLS implicite par défaut sur le port `993`, `STARTTLS` obligatoire sur les autres ports tels que `143`).
-- Vérification des certificats TLS appuyée sur le magasin de confiance du système d'exploitation via `rustls-platform-verifier`.
-- Synchronisation incrémentale pilotée par un curseur combinant `UIDVALIDITY` et le dernier `UID` connu, avec détection fiable des réinitialisations de boîte (`UIDVALIDITY` modifié).
-- Initialisation bornée sur `INBOX` (200 derniers messages au premier passage) par lecture d'enveloppes (`ENVELOPE`, `FLAGS`, `INTERNALDATE`, `BODYSTRUCTURE`) sans télécharger ni parser les corps MIME lors du listing.
-- Un outil CLI développeur (`apps/kaap-cli`) indépendant de Dioxus Native doit permettre d'enregistrer un compte après vérification d'authentification réelle, de synchroniser la base locale et de lister les messages hors ligne.
+- No dependency on OpenSSL in the IMAP network layer and no cleartext connection accepted (`IMAPS` implicit TLS by default on port `993`, `STARTTLS` mandatory on other ports such as `143`).
+- TLS certificate verification relying on the trust store of the operating system through `rustls-platform-verifier`.
+- Incremental synchronization driven by a cursor combining `UIDVALIDITY` and the last known `UID`, with reliable detection of mailbox resets (`UIDVALIDITY` changed).
+- Bounded initialization on `INBOX` (last 200 messages on the first pass) by reading envelopes (`ENVELOPE`, `FLAGS`, `INTERNALDATE`, `BODYSTRUCTURE`) without downloading or parsing the MIME bodies during the listing.
+- A developer CLI tool (`apps/kaap-cli`) independent of Dioxus Native must make it possible to register an account after a real authentication check, to synchronize the local database and to list messages offline.
 
-## Décision retenue
+## Decision
 
-1. **Adaptateur `crates/kaap-provider-imap`** implémentant `kaap_provider::ProviderAdapter` avec :
-   - `async-imap 0.12.0` (`runtime-tokio`) et `imap-proto 0.17.0` ;
-   - `tokio-rustls 0.26.6`, `rustls 0.23.49` (fournisseur cryptographique `ring`, sans `aws-lc-rs` ni OpenSSL), `rustls-platform-verifier 0.7.1` et `rustls-pki-types 1.16.0` ;
-   - résolution des rôles `SPECIAL-USE` (`\Sent`, `\Drafts`, `\Archive`, `\Trash`, `\Junk` et `INBOX`) ;
-   - décodage des mots encodés RFC 2047 (`B` et `Q`) dans les en-têtes `Subject` et noms d'expéditeurs ;
-   - timeouts explicites par opération réseau (`30s` par défaut) et journalisation sans fuite de mot de passe ou de corps de mail.
-2. **Contrat de synchronisation enrichi (`kaap-provider` et `kaap-store`, migration v2)** :
-   - `ImapEndpoint` (`host`, `port`, `ImapTlsMode`) persisté dans la table `imap_endpoints` ;
-   - identité distante `RemoteMessageId::Imap { mailbox, uid_validity, uid }` indexée dans `message_remote_ids` avec contrainte d'unicité `(account_id, provider, remote_scope, remote_key)` pour rendre `apply_sync_delta` idempotent ;
-   - curseur encodé `imap:v1:<uid_validity>:<last_uid>` déclenchant une resynchronisation de la boîte (`resynced_folders`) lorsque `UIDVALIDITY` change.
-3. **Amorçage profil partagé (`kaap-store`)** :
-   - emplacement applicatif OS via `directories 6.0.0` (`default_profile_db_path()`) et `open_or_init_profile_store()` générant au premier lancement une clé maître aléatoire (`rand 0.9.5`) enregistrée dans le trousseau OS.
-4. **Binaire `apps/kaap-cli`** (`clap 4.6.10`, `rpassword 7.5.5`, `chrono 0.4.46`) :
-   - `kaap-cli account add --email <addr> --host <host> [--port 993]` saisit le mot de passe masqué au terminal, exécute `verify_auth` avant toute écriture disque ou trousseau, puis enregistre compte, endpoint et secret ;
-   - `kaap-cli sync` synchronise les comptes IMAP configurés via `SyncService` ;
-   - `kaap-cli list [--limit 20]` lit uniquement la base SQLCipher locale sans appel réseau.
-5. **Contrôle automatisé des frontières (`xtask check-arch`)** :
-   - interdit à `kaap-domain`, `kaap-core` et `kaap-provider` toute dépendance sur `kaap-provider-imap` ou les crates réseau/TLS ;
-   - interdit à `kaap-provider-imap` toute dépendance sur `kaap-store`, `kaap-secrets`, `kaap-ui` ou `openssl-sys`.
+1. **`crates/kaap-provider-imap` adapter** implementing `kaap_provider::ProviderAdapter` with:
+   - `async-imap 0.12.0` (`runtime-tokio`) and `imap-proto 0.17.0`;
+   - `tokio-rustls 0.26.6`, `rustls 0.23.49` (`ring` cryptographic provider, without `aws-lc-rs` or OpenSSL), `rustls-platform-verifier 0.7.1` and `rustls-pki-types 1.16.0`;
+   - resolution of the `SPECIAL-USE` roles (`\Sent`, `\Drafts`, `\Archive`, `\Trash`, `\Junk` and `INBOX`);
+   - decoding of RFC 2047 encoded words (`B` and `Q`) in the `Subject` headers and sender names;
+   - explicit timeouts per network operation (`30s` by default) and logging with no leak of password or mail body.
+2. **Enriched synchronization contract (`kaap-provider` and `kaap-store`, migration v2)**:
+   - `ImapEndpoint` (`host`, `port`, `ImapTlsMode`) persisted in the `imap_endpoints` table;
+   - remote identity `RemoteMessageId::Imap { mailbox, uid_validity, uid }` indexed in `message_remote_ids` with a uniqueness constraint `(account_id, provider, remote_scope, remote_key)` to make `apply_sync_delta` idempotent;
+   - cursor encoded as `imap:v1:<uid_validity>:<last_uid>` triggering a resynchronization of the mailbox (`resynced_folders`) when `UIDVALIDITY` changes.
+3. **Shared profile bootstrap (`kaap-store`)**:
+   - OS application location through `directories 6.0.0` (`default_profile_db_path()`) and `open_or_init_profile_store()` generating at first launch a random master key (`rand 0.9.5`) saved in the OS keyring.
+4. **`apps/kaap-cli` binary** (`clap 4.6.10`, `rpassword 7.5.5`, `chrono 0.4.46`):
+   - `kaap-cli account add --email <addr> --host <host> [--port 993]` reads the password masked at the terminal, runs `verify_auth` before any disk or keyring write, then saves account, endpoint and secret;
+   - `kaap-cli sync` synchronizes the configured IMAP accounts through `SyncService`;
+   - `kaap-cli list [--limit 20]` reads only the local SQLCipher database with no network call.
+5. **Automated boundary check (`xtask check-arch`)**:
+   - forbids `kaap-domain`, `kaap-core` and `kaap-provider` any dependency on `kaap-provider-imap` or the network/TLS crates;
+   - forbids `kaap-provider-imap` any dependency on `kaap-store`, `kaap-secrets`, `kaap-ui` or `openssl-sys`.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Client IMAP synchrone (`imap` sur `spawn_blocking`)
-- **Avantages** : code réseau synchrone simple.
-- **Inconvénients** : immobilise un thread de pool par session et complique l'annulation par timeout et la future gestion `IDLE` sous Tokio.
+### Synchronous IMAP client (`imap` on `spawn_blocking`)
+- **Pros**: simple synchronous network code.
+- **Cons**: ties up one pool thread per session and complicates cancellation by timeout and the future `IDLE` handling under Tokio.
 
-### Stack TLS `native-tls` / OpenSSL ou `rustls` avec `aws-lc-rs`
-- **Avantages** : API familière sur certaines distributions.
-- **Inconvénients** : `native-tls` réintroduit une dépendance système OpenSSL sous Linux et `aws-lc-rs` exige CMake/compilateur C supplémentaire pour la construction croisée. Le couple `rustls` + `ring` + `rustls-platform-verifier` reste plus léger tout en respectant le magasin de certificats OS.
+### `native-tls` / OpenSSL TLS stack or `rustls` with `aws-lc-rs`
+- **Pros**: familiar API on some distributions.
+- **Cons**: `native-tls` reintroduces an OpenSSL system dependency on Linux and `aws-lc-rs` requires an additional CMake/C compiler for cross-building. The `rustls` + `ring` + `rustls-platform-verifier` combination stays lighter while respecting the OS certificate store.
 
-### Téléchargement MIME intégral durant `sync_incremental`
-- **Avantages** : aperçu immédiat du corps sans requête supplémentaire.
-- **Inconvénients** : latence et bande passante prohibitives sur de grosses boîtes dès l'affichage de la liste. Le contrat conserve `fetch_message_raw` à la demande lors de l'ouverture d'un message.
+### Full MIME download during `sync_incremental`
+- **Pros**: immediate preview of the body with no additional request.
+- **Cons**: prohibitive latency and bandwidth on large mailboxes as soon as the list is displayed. The contract keeps `fetch_message_raw` on demand when a message is opened.
 
-## Conséquences
+## Consequences
 
-- Les binaires `apps/kaap-desktop` et `apps/kaap-cli` partagent le même profil SQLCipher et le même trousseau OS sans couplage aux interfaces graphiques.
-- Le chargement complet des corps MIME, l'envoi SMTP (`kaap-provider-smtp` ou adaptateur sortant dédié) et `IMAP IDLE` restent hors périmètre de cette étape et s'appuieront sur `fetch_message_raw` et `OutboxService`.
-- Deux points issus de `cargo deny check` sont tracés et encadrés dans `deny.toml` et `THIRD_PARTY.md` :
-  - `webpki-root-certs 1.0.12` (tiré transitivement par `rustls-platform-verifier`) sous licence `CDLA-Permissive-2.0` ajoutée en exception ciblée ;
-  - avis informatif de maintenance `RUSTSEC-2026-0543` sur `chrono 0.4.46` (exigé transitivement par `async-imap 0.12.0` sans vulnérabilité signalée), à réévaluer lors d'une future version d'`async-imap`.
+- The `apps/kaap-desktop` and `apps/kaap-cli` binaries share the same SQLCipher profile and the same OS keyring with no coupling to the graphical interfaces.
+- Full loading of MIME bodies, SMTP sending (`kaap-provider-smtp` or a dedicated outbound adapter) and `IMAP IDLE` stay out of scope for this step and will rely on `fetch_message_raw` and `OutboxService`.
+- Two points coming from `cargo deny check` are tracked and framed in `deny.toml` and `THIRD_PARTY.md`:
+  - `webpki-root-certs 1.0.12` (pulled transitively by `rustls-platform-verifier`) under the `CDLA-Permissive-2.0` license added as a targeted exception;
+  - informational maintenance advisory `RUSTSEC-2026-0543` on `chrono 0.4.46` (required transitively by `async-imap 0.12.0` with no reported vulnerability), to be reassessed at a future version of `async-imap`.

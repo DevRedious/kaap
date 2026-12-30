@@ -1,51 +1,51 @@
-# 0010 : IA locale optionnelle avec `mistral.rs`
+# 0010: Optional local AI with `mistral.rs`
 
-- **Statut** : Proposé
-- **Date** : 2026-12-21
+- **Status**: Proposed
+- **Date**: 2026-12-21
 
-## Contexte et problème
+## Context and problem
 
-KAAP souhaite proposer des fonctions d'assistance à la lecture, en particulier la traduction et le résumé de mails, sans jamais envoyer le contenu des messages hors de la machine de l'utilisateur. Les courriers étant chiffrés au repos et déchiffrés localement, toute fonctionnalité d'IA doit respecter les mêmes principes local-first et de confidentialité stricte. L'intégration doit également rester compatible avec la cible 100 % Rust multiplateforme (Linux, Windows, macOS) et ne pas alourdir ni pénaliser les postes modestes.
+KAAP wants to offer reading assistance features, in particular the translation and summary of mails, without ever sending the content of messages off the user's machine. Since mails are encrypted at rest and decrypted locally, any AI feature must respect the same local-first and strict privacy principles. The integration must also stay compatible with the 100% Rust cross-platform target (Linux, Windows, macOS) and must neither weigh down nor penalize modest machines.
 
-## Décision retenue
+## Decision
 
-L'implémentation de cette fonctionnalité est planifiée après l'obtention d'un client mail fonctionnel (synchronisation, stockage chiffré et affichage opérationnels), selon les principes suivants :
+The implementation of this feature is planned after a working mail client is obtained (synchronization, encrypted storage and display operational), according to the following principles:
 
-1. **Fonctionnalité optionnelle désactivée par défaut** : l'IA locale est inactive à l'installation et doit être activée explicitement par l'utilisateur dans les réglages.
-2. **Moteur d'inférence `mistral.rs`** : utilisation de `mistral.rs` (pur Rust, fondé sur `candle`), exploitant les formats quantifiés `GGUF`, avec exécution sur CPU par défaut et accélération GPU (CUDA ou Metal) lorsqu'elle est disponible. Ce choix préserve une pile 100 % Rust et des builds simples sur les trois systèmes desktop.
-3. **Port hexagonal et crate adaptateur isolée** : définition d'un port dans `kaap-core` (par exemple un trait `LanguageModel` exposant `translate` et `summarize` retournant un flux de tokens) et implémentation du moteur dans une future crate adaptateur `kaap-ai`. Ni `kaap-core` ni `kaap-domain` ne doivent importer `kaap-ai`, règle qui devra être imposée par `xtask check-arch`.
-4. **Modèle cible** : modèle multilingue de 3 à 4 milliards de paramètres, quantifié en 4 bits (environ 2 à 3 Go). Le choix exact du modèle est reporté au moment de l'implémentation.
-5. **Téléchargement à la demande sans inclusion dans l'installeur** : les poids du modèle ne sont jamais livrés dans le binaire ni dans l'installeur. Ils sont téléchargés à la demande dans le dossier de données local après affichage explicite de la licence du modèle à l'utilisateur et avec vérification systématique de l'empreinte SHA-256.
-6. **Barrière matérielle en deux temps avant activation** :
-   - contrôle rapide des ressources via `sysinfo` (RAM disponible et nombre de cœurs CPU) ;
-   - micro-benchmark réel de génération courte mesurant le débit en tokens par seconde, classant la machine en trois niveaux : `rapide`, `lent mais utilisable`, ou `indisponible sur ce PC`.
-7. **Exécution asynchrone et gestion mémoire** : l'inférence s'exécute hors du thread d'interface pour préserver la réactivité de l'UI, avec affichage progressif du flux de tokens généré et déchargement automatique du modèle de la mémoire après une période d'inactivité.
+1. **Optional feature disabled by default**: local AI is inactive at installation and must be enabled explicitly by the user in the settings.
+2. **`mistral.rs` inference engine**: use of `mistral.rs` (pure Rust, based on `candle`), leveraging the quantized `GGUF` formats, with execution on CPU by default and GPU acceleration (CUDA or Metal) when it is available. This choice preserves a 100% Rust stack and simple builds on the three desktop systems.
+3. **Hexagonal port and isolated adapter crate**: definition of a port in `kaap-core` (for example a `LanguageModel` trait exposing `translate` and `summarize` returning a stream of tokens) and implementation of the engine in a future `kaap-ai` adapter crate. Neither `kaap-core` nor `kaap-domain` may import `kaap-ai`, a rule that will have to be enforced by `xtask check-arch`.
+4. **Target model**: multilingual model of 3 to 4 billion parameters, quantized to 4 bits (about 2 to 3 GB). The exact choice of the model is postponed to implementation time.
+5. **On-demand download with no inclusion in the installer**: the model weights are never shipped in the binary or in the installer. They are downloaded on demand into the local data folder after the model license is explicitly displayed to the user and with systematic verification of the SHA-256 fingerprint.
+6. **Two-step hardware gate before activation**:
+   - quick check of resources through `sysinfo` (available RAM and number of CPU cores);
+   - real micro-benchmark of a short generation measuring the throughput in tokens per second, ranking the machine in three levels: `fast`, `slow but usable`, or `unavailable on this PC`.
+7. **Asynchronous execution and memory management**: inference runs off the interface thread to preserve UI responsiveness, with progressive display of the generated token stream and automatic unloading of the model from memory after a period of inactivity.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### `llama.cpp` via bindings Rust
-- **Avantages** : débit souvent supérieur en inférence CPU seule et large compatibilité avec l'écosystème `GGUF`.
-- **Inconvénients** : introduit une dépendance C/C++ et une chaîne de compilation native (CMake, compilateur C++) à maintenir sur Linux, Windows et macOS, à l'encontre de la stratégie pur Rust de KAAP.
+### `llama.cpp` through Rust bindings
+- **Pros**: often higher throughput in CPU-only inference and broad compatibility with the `GGUF` ecosystem.
+- **Cons**: introduces a C/C++ dependency and a native build chain (CMake, C++ compiler) to maintain on Linux, Windows and macOS, against the pure Rust strategy of KAAP.
 
-### API distante compatible OpenAI
-- **Avantages** : aucune charge CPU/GPU ni empreinte disque locale, mise en œuvre rapide et modèles de grande taille accessibles.
-- **Inconvénients** : envoie les corps de mails déchiffrés vers des serveurs tiers, en contradiction directe avec la promesse de confidentialité et le principe local-first de KAAP (option rejetée).
+### OpenAI-compatible remote API
+- **Pros**: no CPU/GPU load and no local disk footprint, fast implementation and large models accessible.
+- **Cons**: sends decrypted mail bodies to third-party servers, in direct contradiction with the privacy promise and the local-first principle of KAAP (option rejected).
 
-### Modèle embarqué dans l'installeur
-- **Avantages** : fonctionnalité disponible hors ligne dès le premier lancement sans étape de téléchargement ultérieure.
-- **Inconvénients** : fait passer la taille de l'installeur à plusieurs gigaoctets pour l'ensemble des utilisateurs, y compris ceux qui n'activent pas l'IA (option rejetée).
+### Model embedded in the installer
+- **Pros**: feature available offline from the first launch with no later download step.
+- **Cons**: brings the installer size to several gigabytes for all users, including those who do not enable AI (option rejected).
 
-## Conséquences
+## Consequences
 
-- Aucun contenu de mail ne quitte la machine lors des opérations de traduction ou de résumé.
-- Le poids binaire et les temps de compilation ajoutés par `mistral.rs` et `candle` devront être surveillés (éventuellement derrière une feature Cargo optionnelle).
-- La licence de chaque modèle redistribué ou pointé au téléchargement devra être vérifiée au cas par cas, certains modèles ouverts imposant des restrictions d'usage ou de redistribution incompatibles avec le projet.
+- No mail content leaves the machine during translation or summary operations.
+- The binary weight and compile times added by `mistral.rs` and `candle` will have to be watched (possibly behind an optional Cargo feature).
+- The license of each model redistributed or pointed to for download will have to be checked case by case, some open models imposing usage or redistribution restrictions incompatible with the project.
 
-## Critères de validation
+## Validation criteria
 
-Points à vérifier avant de passer cet ADR au statut Accepté et d'intégrer `kaap-ai` dans l'espace de travail :
+Points to verify before moving this ADR to the Accepted status and integrating `kaap-ai` into the workspace:
 
-1. `cargo deny check` accepte `mistral.rs`, `candle` et l'ensemble de leurs dépendances transitives (licences et avis de sécurité).
-2. La compilation complète passe au vert en CI sur les trois OS cibles (Ubuntu, Windows, macOS).
-3. Le débit mesuré en tokens par seconde lors du micro-benchmark est jugé utilisable sur une machine desktop de référence sans GPU dédié.
-4. La licence du modèle retenu autorise sa redistribution par téléchargement à la demande avec affichage de ses termes.
+1. `cargo deny check` accepts `mistral.rs`, `candle` and all of their transitive dependencies (licenses and security advisories).
+2. The full build is green in CI on the three target OSes (Ubuntu, Windows, macOS).
+3. The throughput measured in tokens per second during the micro-benchmark is judged usable on a reference desktop machine without a dedicated GPU.
+4. The license of the chosen model allows its redistribution by on-demand download with display of its terms.

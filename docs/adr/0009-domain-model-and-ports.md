@@ -1,35 +1,35 @@
-# 0009 : Modèle du domaine et découpage des ports hexagonaux
+# 0009: Domain model and split of the hexagonal ports
 
-- **Statut** : Accepté
-- **Date** : 2026-12-21
+- **Status**: Accepted
+- **Date**: 2026-12-21
 
-## Contexte et problème
+## Context and problem
 
-Pour implémenter la synchronisation incrémentale, la lecture de messages, la recherche locale et l'envoi ou les mutations hors ligne sans couplage réseau ou SQLite, `kaap-domain`, `kaap-provider` et `kaap-core` doivent fixer leurs frontières de données et leurs ports sortants avant l'arrivée des premiers adaptateurs (`kaap-provider-imap`, évolution de `kaap-store`). Plusieurs choix structurants se posent : représentation des dates dans un domaine sans dépendance lourde, frontière entre récupération réseau MIME et parsing HTML, testabilité du backoff et granularité des ports de persistance.
+To implement incremental synchronization, message reading, local search and sending or offline mutations without network or SQLite coupling, `kaap-domain`, `kaap-provider` and `kaap-core` must fix their data boundaries and their outbound ports before the first adapters arrive (`kaap-provider-imap`, evolution of `kaap-store`). Several structuring choices arise: representation of dates in a domain without a heavy dependency, boundary between MIME network retrieval and HTML parsing, testability of the backoff and granularity of the persistence ports.
 
-## Décision retenue
+## Decision
 
-1. **`Timestamp` en `i64` (millisecondes Unix UTC) sans crate de date** : `kaap-domain` définit un newtype `Timestamp(i64)` validé non négatif (`>= 0`) et doté d'arithmétique contrôlée (`checked_add_millis`), en conservant ses dépendances strictement limitées à `thiserror` et `uuid`. Le formatage calendaire pour l'interface relève de `kaap-ui`.
-2. **MIME brut (`Vec<u8>`) échangé entre `ProviderAdapter` et `kaap-render`** : `ProviderAdapter::fetch_message_raw` et `MailStore::{store_raw_message, load_raw_message}` manipulent les octets RFC 5322 / MIME bruts sans dépendre de `mail-parser`. Le parsing, la résolution `cid:`, l'assainissement et la normalisation restent entièrement isolés dans `kaap-render`.
-3. **Port `Clock` injecté dans `kaap-core`** : `OutboxService` lit l'instant courant via le trait `Clock::now() -> Timestamp` au lieu d'appeler directement l'horloge système, permettant des tests unitaires déterministes du backoff exponentiel borné.
-4. **Ports séparés `MailStore`, `OutboxStore` et `SearchIndex`** : les responsabilités de stockage relationnel (comptes, dossiers, résumés paginés, MIME brut, curseurs), de file d'attente transactionnelle (`pending_actions`) et d'index plein texte (`FTS5`) sont séparées en trois traits distincts dans `kaap-core`.
+1. **`Timestamp` as `i64` (Unix UTC milliseconds) without a date crate**: `kaap-domain` defines a `Timestamp(i64)` newtype validated as non-negative (`>= 0`) and provided with controlled arithmetic (`checked_add_millis`), keeping its dependencies strictly limited to `thiserror` and `uuid`. Calendar formatting for the interface belongs to `kaap-ui`.
+2. **Raw MIME (`Vec<u8>`) exchanged between `ProviderAdapter` and `kaap-render`**: `ProviderAdapter::fetch_message_raw` and `MailStore::{store_raw_message, load_raw_message}` handle the raw RFC 5322 / MIME bytes without depending on `mail-parser`. Parsing, `cid:` resolution, sanitization and normalization stay entirely isolated in `kaap-render`.
+3. **`Clock` port injected into `kaap-core`**: `OutboxService` reads the current instant through the `Clock::now() -> Timestamp` trait instead of calling the system clock directly, allowing deterministic unit tests of the bounded exponential backoff.
+4. **Separate `MailStore`, `OutboxStore` and `SearchIndex` ports**: the responsibilities of relational storage (accounts, folders, paginated summaries, raw MIME, cursors), of transactional queue (`pending_actions`) and of full-text index (`FTS5`) are separated into three distinct traits in `kaap-core`.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Intégrer `chrono` ou `time` dans `kaap-domain`
-- **Avantages** : arithmétique calendaire, fuseaux horaires et formatage directement disponibles sur les entités du domaine.
-- **Inconvénients** : ajoute des dépendances et leurs arbres transitifs dans le noyau pur, alors que le stockage SQLite, les calculs de backoff et l'ordre des messages n'exigent qu'un horodatage monotone Unix UTC et que l'UI seule formate les dates pour l'affichage.
+### Integrate `chrono` or `time` into `kaap-domain`
+- **Pros**: calendar arithmetic, time zones and formatting directly available on the domain entities.
+- **Cons**: adds dependencies and their transitive trees to the pure kernel, whereas SQLite storage, backoff computations and message ordering only require a monotonic Unix UTC timestamp and the UI alone formats dates for display.
 
-### Parser le MIME dès `ProviderAdapter` ou `kaap-core`
-- **Avantages** : le domaine pourrait manipuler directement des corps HTML ou texte extraits sans passer par `kaap-render`.
-- **Inconvénients** : couplerait `kaap-provider` ou `kaap-core` à `mail-parser` et mêlerait extraction MIME, sécurité HTML et transport réseau, alors que la conservation du MIME brut garantit aussi la ré-interprétation fidèle après évolution du pipeline de rendu.
+### Parse the MIME as early as `ProviderAdapter` or `kaap-core`
+- **Pros**: the domain could directly handle extracted HTML or text bodies without going through `kaap-render`.
+- **Cons**: would couple `kaap-provider` or `kaap-core` to `mail-parser` and would mix MIME extraction, HTML security and network transport, whereas keeping the raw MIME also guarantees faithful re-interpretation after the rendering pipeline evolves.
 
-### Port unique monolithique `MailStore` regroupant outbox et recherche FTS5
-- **Avantages** : un seul trait à injecter dans tous les services et moins de types de traits dans `kaap-core`.
-- **Inconvénients** : oblige tout test ou doublure en mémoire à implémenter à la fois l'index plein texte, la file de reprise et le CRUD des dossiers, et fige la même implémentation si la recherche ou l'outbox évolue vers un index dédié.
+### Single monolithic `MailStore` port grouping outbox and FTS5 search
+- **Pros**: a single trait to inject into all services and fewer trait types in `kaap-core`.
+- **Cons**: forces any test or in-memory double to implement at once the full-text index, the retry queue and the folder CRUD, and freezes the same implementation if search or the outbox evolves toward a dedicated index.
 
-## Conséquences
+## Consequences
 
-- `kaap-domain` reste strictement limité à `thiserror` et `uuid`, validé automatiquement par `xtask check-arch`.
-- `OutboxService` et `SyncService` sont testables de bout en bout en mémoire et de manière instantanée grâce aux doublures de `MailStore`, `OutboxStore`, `Clock` et `ProviderAdapter` cantonnées dans `#[cfg(test)]`.
-- En contrepartie, `kaap-store` implémente plusieurs traits sur `SqliteStore` (et la couche applicative coordonne `MailStore` et `SearchIndex` lors de l'indexation des nouveaux corps).
+- `kaap-domain` stays strictly limited to `thiserror` and `uuid`, validated automatically by `xtask check-arch`.
+- `OutboxService` and `SyncService` are testable end to end in memory and instantly thanks to the doubles of `MailStore`, `OutboxStore`, `Clock` and `ProviderAdapter` confined to `#[cfg(test)]`.
+- In return, `kaap-store` implements several traits on `SqliteStore` (and the application layer coordinates `MailStore` and `SearchIndex` when indexing new bodies).

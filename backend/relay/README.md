@@ -1,5 +1,5 @@
-# Relais de notifications optionnel KAAP (placeholder)
+# KAAP optional notification relay (placeholder)
 
-Ce répertoire accueillera le service relais optionnel et auto-hébergeable prévu à partir du jalon v0.6 (voir [ADR-0007](../../docs/adr/0007-optional-notification-relay.md)).
+This directory will host the optional, self-hostable relay service planned from milestone v0.6 onwards (see [ADR-0007](../../docs/adr/0007-optional-notification-relay.md)).
 
-Conformément à l'ADR-0007, ce relais ne stockera jamais les corps de messages, pièces jointes ni index de boîte mail.
+In accordance with ADR-0007, this relay will never store message bodies, attachments or mailbox indexes.

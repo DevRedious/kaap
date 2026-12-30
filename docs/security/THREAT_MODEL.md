@@ -1,104 +1,104 @@
-# Modèle de menaces (Threat Model)
+# Threat model
 
-Ce document recense les actifs critiques manipulés par KAAP, les principaux scénarios de menace et les contre-mesures retenues dès la conception.
+This document lists the critical assets handled by KAAP, the main threat scenarios and the countermeasures adopted from the design stage.
 
-## Actifs à protéger
+## Assets to protect
 
-| Actif | Sensibilité | Emplacement cible |
+| Asset | Sensitivity | Target location |
 |---|---|---|
-| Mots de passe IMAP/SMTP et jetons OAuth 2.0 (access et refresh) | Critique | Trousseau OS (`keyring`) ou coffre chiffré optionnel en v0.2 |
-| Base locale des messages, brouillons et index FTS5 | Élevée | Disque local chiffré par SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)) |
-| Pièces jointes téléchargées ou mises en cache | Élevée | Stockage applicatif local isolé |
-| Clé aléatoire de déverrouillage SQLCipher | Critique | Trousseau OS ([ADR-0006](../adr/0006-os-keyring-secret-storage.md)) |
-| Intégrité des actions sortantes (envoi, suppression, déplacement) | Élevée | File `pending_actions` et couche applicative |
-| Vie privée réseau (IP, horaires d'ouverture de mails) | Moyenne à élevée | Trafic réseau sortant contrôlé par `LocalOnlyNetProvider` |
+| IMAP/SMTP passwords and OAuth 2.0 tokens (access and refresh) | Critical | OS keyring (`keyring`) or optional encrypted vault in v0.2 |
+| Local database of messages, drafts and FTS5 index | High | Local disk encrypted by SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)) |
+| Downloaded or cached attachments | High | Isolated local application storage |
+| Random SQLCipher unlock key | Critical | OS keyring ([ADR-0006](../adr/0006-os-keyring-secret-storage.md)) |
+| Integrity of outgoing actions (send, delete, move) | High | `pending_actions` queue and application layer |
+| Network privacy (IP, mail opening times) | Medium to high | Outgoing network traffic controlled by `LocalOnlyNetProvider` |
 
-## Menaces identifiées et mesures
+## Identified threats and measures
 
-### 1. Vol de jetons, mots de passe et clé de base locale
+### 1. Theft of tokens, passwords and local database key
 
-**Scénario** : exfiltration d'un refresh token OAuth, d'un mot de passe ou de la clé SQLCipher via la lecture de la base locale, d'un fichier de configuration, des journaux applicatifs ou d'une capture d'écran de diagnostic.
+**Scenario**: exfiltration of an OAuth refresh token, of a password or of the SQLCipher key through the reading of the local database, of a configuration file, of the application logs or of a diagnostic screenshot.
 
-**Mesures** :
-- Stockage exclusif des secrets et de la clé SQLCipher dans le trousseau natif du système d'exploitation via `kaap-secrets-keyring` (voir [ADR-0006](../adr/0006-os-keyring-secret-storage.md)), avec obligation de Secret Service sous Linux en v0.1 et coffre local optionnel `Argon2id` + `XChaCha20-Poly1305` en v0.2.
-- Interdiction formelle d'écrire des jetons, mots de passe ou en-têtes `Authorization` dans SQLite, dans les fichiers de configuration en clair ou dans les logs.
-- Utilisation du flux OAuth 2.0 avec PKCE sur desktop et mobile, sans secret client embarqué lorsque le fournisseur le permet, et demande de scopes minimaux.
-- Révocation explicite des jetons côté fournisseur lors de la suppression d'un compte quand l'API le supporte.
+**Measures**:
+- Exclusive storage of the secrets and of the SQLCipher key in the native keyring of the operating system through `kaap-secrets-keyring` (see [ADR-0006](../adr/0006-os-keyring-secret-storage.md)), with Secret Service mandatory on Linux in v0.1 and an optional `Argon2id` + `XChaCha20-Poly1305` local vault in v0.2.
+- Formal prohibition on writing tokens, passwords or `Authorization` headers in SQLite, in cleartext configuration files or in the logs.
+- Use of the OAuth 2.0 flow with PKCE on desktop and mobile, with no embedded client secret when the provider allows it, and request of minimal scopes.
+- Explicit revocation of the tokens on the provider side when an account is deleted, when the API supports it.
 
-### 2. HTML malveillant, CSS dangereux et pièces jointes piégées
+### 2. Malicious HTML, dangerous CSS and booby-trapped attachments
 
-**Scénario** : un email reçu contient du HTML, du CSS ou une pièce jointe visant à exécuter du JavaScript, soumettre un formulaire, charger une ressource externe ou exploiter un parseur.
+**Scenario**: a received email contains HTML, CSS or an attachment aiming to execute JavaScript, submit a form, load an external resource or exploit a parser.
 
-**Mesures** :
-- Considérer tout contenu d'email et toute pièce jointe comme une entrée hostile et non fiable.
-- Exclusion complète de tout moteur JavaScript (le crate `blitz-vibey-script` n'est pas compilé ni activé dans KAAP).
-- Assainissement strict dans `kaap-render` ([ADR-0008](../adr/0008-html-mail-rendering-pipeline.md)) : `ammonia` pour le DOM et `style="..."` (`filter_style_properties`), complété par un filtrage dédié du contenu `<style>` supprimant `@import` et toute `url(...)` distante. Suppression des balises `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>` et des gestionnaires `on*`.
-- Utilisation exclusive de `HtmlDocument::from_html` (jamais `from_markup`) et possibilité de basculer instantanément vers la vue texte brut.
-- Validation défensive des parseurs MIME (`mail-parser`) et limites de taille/profondeur.
-- Ouverture des pièces jointes uniquement sur action explicite, dans un répertoire temporaire non exécutable, avec alerte sur les extensions à risque.
+**Measures**:
+- Consider all email content and every attachment as hostile and untrusted input.
+- Complete exclusion of any JavaScript engine (the `blitz-vibey-script` crate is neither compiled nor enabled in KAAP).
+- Strict sanitization in `kaap-render` ([ADR-0008](../adr/0008-html-mail-rendering-pipeline.md)): `ammonia` for the DOM and `style="..."` (`filter_style_properties`), complemented by a dedicated filtering of the `<style>` content removing `@import` and any remote `url(...)`. Removal of the `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>` tags and of the `on*` handlers.
+- Exclusive use of `HtmlDocument::from_html` (never `from_markup`) and possibility of switching instantly to the plain text view.
+- Defensive validation of the MIME parsers (`mail-parser`) and size/depth limits.
+- Opening of attachments only on explicit action, in a non-executable temporary directory, with an alert on risky extensions.
 
-### 3. Pixels de suivi, polices web et liens trompeurs
+### 3. Tracking pixels, web fonts and misleading links
 
-**Scénario** : à la simple ouverture d'un message, une image distante de 1x1 pixel, une feuille de style externe, une police web (`@font-face`) ou un préchargement révèle au serveur tiers l'adresse IP, l'heure de lecture et l'environnement client ; ou un lien masque une destination frauduleuse sous un texte rassurant ou des caractères homographes.
+**Scenario**: at the mere opening of a message, a remote 1x1 pixel image, an external stylesheet, a web font (`@font-face`) or a preload reveals to the third-party server the IP address, the reading time and the client environment; or a link hides a fraudulent destination under a reassuring text or homograph characters.
 
-**Mesures** :
-- Blocage par défaut de toute requête réseau (`http://`, `https://`, `file://`) par `LocalOnlyNetProvider` dans `kaap-render` : images distantes, CSS externes, polices web et pixels de suivi sont bloqués avant toute sortie réseau. Seules les `data:` URI (issues des pièces `cid:` résolues localement) sont servies.
-- Chaque image bloquée conserve ses dimensions et affiche un cadre neutre avec son texte `alt`, accompagné d'un bandeau indiquant le nombre d'éléments bloqués et proposant l'action explicite « Afficher » (ponctuelle ou par expéditeur approuvé).
-- Désactivation de tout préchargement automatique de liens.
-- Ouverture des liens uniquement dans le navigateur système après affichage explicite de l'URL cible réelle et alerte en cas de divergence texte/cible ou d'URL homographe (punycode).
+**Measures**:
+- Default blocking of any network request (`http://`, `https://`, `file://`) by `LocalOnlyNetProvider` in `kaap-render`: remote images, external CSS, web fonts and tracking pixels are blocked before any network output. Only `data:` URIs (coming from the `cid:` parts resolved locally) are served.
+- Each blocked image keeps its dimensions and displays a neutral frame with its `alt` text, accompanied by a banner indicating the number of blocked elements and offering the explicit "Show" action (one-off or per approved sender).
+- Disabling of any automatic preloading of links.
+- Opening of links only in the system browser after explicit display of the real target URL and an alert in case of a text/target mismatch or of a homograph URL (punycode).
 
-### 4. Accès abusif ou détourné via le serveur MCP (v0.5)
+### 4. Abusive or hijacked access through the MCP server (v0.5)
 
-**Scénario** : un client IA ou un outil connecté via MCP tente de lire des comptes non autorisés, d'envoyer des messages à l'insu de l'utilisateur ou de subir une injection de prompt dissimulée dans le corps d'un mail reçu (indirect prompt injection) déclenchant une exfiltration de données ou une action destructive.
+**Scenario**: an AI client or a tool connected through MCP tries to read unauthorized accounts, to send messages without the user's knowledge or suffers a prompt injection hidden in the body of a received mail (indirect prompt injection) triggering a data exfiltration or a destructive action.
 
-**Mesures** :
-- Serveur MCP désactivé par défaut et activable explicitement par l'utilisateur.
-- Contrôle d'accès granulaire par compte, par dossier et par capacité (lecture, création de brouillon, recherche).
-- Séparation stricte entre opérations de lecture et effets de bord irréversibles : l'envoi d'un mail ou la suppression définitive ne peuvent pas s'exécuter silencieusement sans validation humaine explicite (le mode brouillon est privilégié).
-- Transport local uniquement (stdio ou socket locale authentifiée), jamais exposé sur le réseau.
-- Journalisation locale consultable de tous les appels MCP et des données consultées.
+**Measures**:
+- MCP server disabled by default and explicitly enabled by the user.
+- Granular access control per account, per folder and per capability (reading, draft creation, search).
+- Strict separation between read operations and irreversible side effects: sending a mail or permanent deletion cannot run silently without explicit human validation (draft mode is preferred).
+- Local transport only (stdio or authenticated local socket), never exposed on the network.
+- Viewable local logging of all MCP calls and of the data consulted.
 
-### 5. Compromission locale et transport réseau
+### 5. Local compromise and network transport
 
-**Scénario** : interception du trafic IMAP/SMTP/HTTPS sur un réseau public ou lecture directe des fichiers locaux sur un poste partagé ou volé.
+**Scenario**: interception of IMAP/SMTP/HTTPS traffic on a public network or direct reading of the local files on a shared or stolen workstation.
 
-**Mesures** :
-- Connexions chiffrées obligatoires (TLS 1.2/1.3 avec validation stricte des certificats système, pas de contournement ni de rétrogradation en clair non autorisée).
-- Chiffrement complet au repos de la base SQLite et de l'index FTS5 via **SQLCipher** ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)).
-- Isolation des fichiers applicatifs dans les répertoires standard XDG / système avec permissions restrictives.
+**Measures**:
+- Mandatory encrypted connections (TLS 1.2/1.3 with strict validation of system certificates, no bypass and no unauthorized downgrade to cleartext).
+- Full at-rest encryption of the SQLite database and of the FTS5 index through **SQLCipher** ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)).
+- Isolation of the application files in the standard XDG / system directories with restrictive permissions.
 
-### 6. Session locale oubliée ou partagée
+### 6. Forgotten or shared local session
 
-**Scénario** : KAAP reste ouvert sur un poste déverrouillé, prêté ou partagé entre plusieurs personnes. Un tiers présent devant l'écran lit les messages, déclenche une réinitialisation de mot de passe sur un service tiers et en récupère le lien dans la boîte de réception.
+**Scenario**: KAAP stays open on a workstation that is unlocked, lent or shared between several people. A third party in front of the screen reads the messages, triggers a password reset on a third-party service and retrieves its link in the inbox.
 
-**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règles A.3 à A.5) :
-- Verrouillage optionnel de l'application à l'ouverture et après inactivité, déverrouillé par passkey ou biométrie du système.
-- Limite assumée : ce verrouillage est une barrière d'interface, pas une protection cryptographique. Un processus exécuté dans la session de l'utilisateur peut lire le trousseau, donc la clé SQLCipher. La protection contre un logiciel malveillant local repose sur le système (verrouillage de session, comptes séparés, chiffrement du disque).
-- Écran « Comptes connectés » avec révocation en un clic, qui supprime le compte et tous ses secrets du trousseau.
-- Journal local des synchronisations, sans contenu de message, pour repérer une activité inattendue.
+**Measures** ([ADR-0012](../adr/0012-account-security-model.md), rules A.3 to A.5):
+- Optional lock of the application at opening and after inactivity, unlocked by passkey or system biometrics.
+- Accepted limit: this lock is an interface barrier, not a cryptographic protection. A process running in the user's session can read the keyring, hence the SQLCipher key. Protection against local malware rests on the system (session lock, separate accounts, disk encryption).
+- "Connected accounts" screen with one-click revocation, which deletes the account and all its secrets from the keyring.
+- Local synchronization log, with no message content, to spot unexpected activity.
 
-### 7. Mails sensibles affichés ou indexés
+### 7. Sensitive mails displayed or indexed
 
-**Scénario** : un message de réinitialisation de mot de passe, un code de connexion ou une alerte de changement d'adresse de récupération apparaît dans la liste, dans un aperçu ou dans les résultats de recherche FTS5. Une personne qui regarde l'écran, une capture d'écran ou une copie de la base déchiffrée expose ces contenus, qui ouvrent l'accès à d'autres comptes.
+**Scenario**: a password reset message, a login code or an alert about a change of recovery address appears in the list, in a preview or in the FTS5 search results. A person looking at the screen, a screenshot or a copy of the decrypted database exposes these contents, which open access to other accounts.
 
-**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.7) :
-- Détection 100 % locale des messages sensibles : `kaap-domain` porte le type du marqueur, les règles vivent dans `kaap-core`. Aucun contenu ne quitte la machine pour cette analyse.
-- Mise en évidence de ces messages dans la liste et dans la vue de lecture, pour que l'utilisateur repère une demande qu'il n'a pas faite.
-- L'index FTS5 contient le texte de ces messages : il reste chiffré au repos par SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)), et ni les journaux applicatifs ni le journal des synchronisations ne reprennent de sujet, d'expéditeur ou de corps.
-- Limite assumée : une fois l'application déverrouillée, ces messages sont lisibles comme les autres. Le marqueur signale, il ne masque pas.
+**Measures** ([ADR-0012](../adr/0012-account-security-model.md), rule A.7):
+- 100% local detection of sensitive messages: `kaap-domain` carries the type of the marker, the rules live in `kaap-core`. No content leaves the machine for this analysis.
+- Highlighting of these messages in the list and in the reading view, so that the user spots a request they did not make.
+- The FTS5 index contains the text of these messages: it stays encrypted at rest by SQLCipher ([ADR-0004](../adr/0004-sqlite-fts5-local-storage.md)), and neither the application logs nor the synchronization log repeat any subject, sender or body.
+- Accepted limit: once the application is unlocked, these messages are readable like the others. The marker signals, it does not hide.
 
-### 8. Récupération hors ligne : vol ou perte du code
+### 8. Offline recovery: theft or loss of the code
 
-**Scénario** : le code de récupération est photographié, copié dans un gestionnaire de notes synchronisé ou retrouvé sur papier par un tiers, qui obtient aussi le fichier `recovery.key` et la base (poste volé, sauvegarde non chiffrée). À l'inverse, l'utilisateur perd son code puis son trousseau OS (réinstallation, profil supprimé).
+**Scenario**: the recovery code is photographed, copied into a synchronized note manager or found on paper by a third party, who also obtains the `recovery.key` file and the database (stolen workstation, unencrypted backup). Conversely, the user loses their code and then their OS keyring (reinstallation, deleted profile).
 
-**Mesures** ([ADR-0012](../adr/0012-account-security-model.md), règle A.2, et [ADR-0013](../adr/0013-offline-recovery-key-file.md)) :
-- Le code est généré par le générateur aléatoire cryptographique du système (160 bits, 32 caractères en Base32 Crockford), affiché une seule fois et jamais stocké en clair. Il n'est jamais affiché hors d'un terminal ni accepté en argument de commande.
-- `Argon2id` renchérit chaque essai mais ne sauve pas un code faible : c'est l'entropie du code qui rend la recherche hors ligne impraticable.
-- Le fichier `recovery.key` ne contient que la clé maître chiffrée par `XChaCha20-Poly1305`, avec une clé dérivée du code par `Argon2id` : sans le code, il ne révèle rien, et la dérivation coûteuse freine une attaque par force brute.
-- Le code seul ne suffit pas : il faut aussi `recovery.key` et la base. L'utilisateur est invité à conserver le code hors de l'appareil.
-- Si le fichier de base existe mais que la clé est absente du trousseau, KAAP refuse de régénérer une clé (`StoreError::MasterKeyMissing`) et n'écrase rien.
-- Aucune copie de la clé ni du code sur un serveur, aucune récupération en ligne.
-- Tout l'en-tête de `recovery.key` (version, paramètres de dérivation, sel, nonce) est authentifié. Un fichier altéré et un mauvais code donnent la même erreur, et les paramètres hors bornes sont refusés avant toute dérivation.
-- La clé restaurée n'est écrite dans le trousseau qu'après avoir ouvert la base en lecture seule. Une clé déjà présente n'est jamais écrasée, et un échec ne modifie ni le trousseau ni les fichiers.
-- Limite assumée : remplacer le fichier (`kaap-cli recovery create --replace`) n'invalide pas une ancienne copie de `recovery.key` (sauvegarde, copie sur un autre support). Avec l'ancien code, cette copie ouvre toujours la base tant que la clé maître n'a pas changé. Si un ancien code a pu fuiter, il faut détruire toutes les anciennes copies du fichier. La rotation de la clé maître n'est pas encore proposée.
-- Limite assumée : la perte simultanée du trousseau et du code rend les données locales irrécupérables. Les messages restent disponibles chez le fournisseur et peuvent être resynchronisés dans un nouveau profil.
+**Measures** ([ADR-0012](../adr/0012-account-security-model.md), rule A.2, and [ADR-0013](../adr/0013-offline-recovery-key-file.md)):
+- The code is generated by the cryptographic random generator of the system (160 bits, 32 characters in Crockford Base32), displayed only once and never stored in clear. It is never displayed outside a terminal nor accepted as a command argument.
+- `Argon2id` makes each attempt more expensive but does not save a weak code: it is the entropy of the code that makes the offline search impracticable.
+- The `recovery.key` file only contains the master key encrypted by `XChaCha20-Poly1305`, with a key derived from the code by `Argon2id`: without the code, it reveals nothing, and the costly derivation slows down a brute-force attack.
+- The code alone is not enough: `recovery.key` and the database are also needed. The user is invited to keep the code off the device.
+- If the database file exists but the key is absent from the keyring, KAAP refuses to regenerate a key (`StoreError::MasterKeyMissing`) and overwrites nothing.
+- No copy of the key or of the code on a server, no online recovery.
+- The whole header of `recovery.key` (version, derivation parameters, salt, nonce) is authenticated. An altered file and a wrong code give the same error, and out-of-bounds parameters are refused before any derivation.
+- The restored key is written to the keyring only after opening the database read-only. A key already present is never overwritten, and a failure modifies neither the keyring nor the files.
+- Accepted limit: replacing the file (`kaap-cli recovery create --replace`) does not invalidate an old copy of `recovery.key` (backup, copy on another medium). With the old code, this copy still opens the database as long as the master key has not changed. If an old code may have leaked, all the old copies of the file must be destroyed. Rotation of the master key is not offered yet.
+- Accepted limit: the simultaneous loss of the keyring and of the code makes the local data unrecoverable. The messages stay available at the provider and can be resynchronized into a new profile.

@@ -1,37 +1,37 @@
-# Vision produit de KAAP
+# KAAP product vision
 
-## Le problème
+## The problem
 
-L'usage quotidien du courrier électronique repose aujourd'hui sur un compromis insatisfaisant. D'un côté, les interfaces web des grands fournisseurs imposent de passer d'un onglet à l'autre, rendent la recherche multi-comptes pénible et maintiennent l'ensemble de l'historique sous la dépendance d'une connexion et d'un fournisseur unique. De l'autre, les clients lourds traditionnels ou basés sur Electron consomment beaucoup de mémoire, vieillissent mal sur mobile ou introduisent des couches intermédiaires qui centralisent les messages sur des serveurs tiers pour alimenter des notifications ou des fonctions d'intelligence artificielle.
+Daily use of email today rests on an unsatisfying compromise. On one side, the web interfaces of the large providers force users to switch from one tab to another, make multi-account search painful and keep the whole history dependent on a connection and a single provider. On the other, traditional heavy clients or those based on Electron consume a lot of memory, age badly on mobile or introduce intermediate layers that centralize messages on third-party servers to feed notifications or artificial intelligence features.
 
-À cette fragmentation s'ajoute une perte de contrôle croissante : traceurs publicitaires intégrés aux messages, chargement automatique de ressources distantes et assistants IA qui lisent les boîtes de réception sans permission fine ni traçabilité.
+On top of this fragmentation comes a growing loss of control: advertising trackers embedded in messages, automatic loading of remote resources and AI assistants that read inboxes without fine-grained permission or traceability.
 
-## Utilisateur cible
+## Target user
 
-KAAP s'adresse d'abord aux personnes qui gèrent plusieurs boîtes mail au quotidien et accordent une importance concrète à la rapidité, à la maîtrise de leurs données et à la sobriété logicielle :
+KAAP is aimed first at people who manage several mailboxes daily and attach concrete importance to speed, to control of their data and to software frugality:
 
-- développeurs, administrateurs systèmes et profils techniques travaillant principalement sur Linux, macOS ou Windows ;
-- indépendants, chercheurs et petites structures qui combinent des comptes professionnels (Microsoft 365, Google Workspace) et personnels ou auto-hébergés (IMAP/SMTP) ;
-- utilisateurs soucieux de confidentialité qui veulent pouvoir travailler hors ligne, exploiter leurs archives localement et activer une assistance IA uniquement sous contrôle explicite.
+- developers, system administrators and technical profiles working mainly on Linux, macOS or Windows;
+- freelancers, researchers and small organizations that combine professional accounts (Microsoft 365, Google Workspace) and personal or self-hosted ones (IMAP/SMTP);
+- privacy-conscious users who want to be able to work offline, use their archives locally and enable AI assistance only under explicit control.
 
-## La promesse
+## The promise
 
-KAAP réunit plusieurs fournisseurs de messagerie dans un espace de travail natif, réactif et multiplateforme, écrit entièrement en Rust. Les messages, les index de recherche et l'état de l'espace de travail résident sur l'appareil de l'utilisateur. L'application fonctionne hors ligne avec la même fluidité qu'en ligne, synchronise uniquement ce qui a changé dès que le réseau le permet et reste libre de toute dépendance cachée à un service cloud tiers.
+KAAP brings several mail providers together in a native, responsive and cross-platform workspace, written entirely in Rust. The messages, the search indexes and the state of the workspace reside on the user's device. The application works offline with the same fluidity as online, synchronizes only what has changed as soon as the network allows it and stays free of any hidden dependency on a third-party cloud service.
 
-## Principes directeurs
+## Guiding principles
 
 ### 1. Local-first
 
-La source de vérité opérationnelle sur l'appareil est la base locale. La consultation des fils de discussion, le tri, la recherche plein texte et la rédaction de brouillons ou de réponses ne doivent jamais attendre un aller-retour réseau. Les actions effectuées hors ligne sont enregistrées dans une file persistante et rejouées proprement dès que la connectivité revient.
+The operational source of truth on the device is the local database. Browsing conversation threads, sorting, full-text search and writing drafts or replies must never wait for a network round trip. Actions performed offline are recorded in a persistent queue and replayed cleanly as soon as connectivity returns.
 
-### 2. Indépendance vis-à-vis des fournisseurs
+### 2. Independence from providers
 
-Gmail, Microsoft Graph, IMAP/SMTP et d'éventuels fournisseurs transactionnels sont intégrés chacun dans un adaptateur dédié. Le domaine métier et le stockage local ne manipulent que des concepts normalisés par KAAP. Aucun type issu d'une API externe ne fuit dans le cœur applicatif, ce qui permet d'ajouter ou de retirer un protocole sans remettre en cause le reste du client.
+Gmail, Microsoft Graph, IMAP/SMTP and possible transactional providers are each integrated in a dedicated adapter. The business domain and the local storage only handle concepts normalized by KAAP. No type coming from an external API leaks into the application core, which makes it possible to add or remove a protocol without calling the rest of the client into question.
 
-### 3. Vie privée par défaut
+### 3. Privacy by default
 
-KAAP ne contient ni télémétrie, ni traçage d'usage, ni miroir distant des boîtes mail. Les contenus distants (images, pixels de suivi, feuilles de style externes) sont bloqués par défaut à l'ouverture d'un message. Les secrets d'authentification restent dans le trousseau du système d'exploitation et ne sont jamais stockés en base SQLite ni journalisés.
+KAAP contains neither telemetry, nor usage tracking, nor a remote mirror of the mailboxes. Remote content (images, tracking pixels, external stylesheets) is blocked by default when a message is opened. Authentication secrets stay in the operating system keyring and are never stored in the SQLite database nor logged.
 
-### 4. IA permissionnée et optionnelle
+### 4. Permissioned and optional AI
 
-KAAP est un client mail complet sans aucune intelligence artificielle. Lorsqu'un utilisateur souhaite connecter un assistant externe ou automatiser des tâches, l'exposition se fait par une couche de services locale et permissionnée (via MCP), avec contrôle explicite des comptes accessibles, séparation nette entre lecture et écriture, et journalisation locale des accès.
+KAAP is a complete mail client without any artificial intelligence. When a user wants to connect an external assistant or automate tasks, the exposure is done through a local and permissioned services layer (through MCP), with explicit control of the accessible accounts, a clear separation between reading and writing, and local logging of accesses.

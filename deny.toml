@@ -3,36 +3,36 @@ version = 2
 yanked = "deny"
 ignore = [
     # RUSTSEC-2026-0194 (quick-xml < 0.41.0 quadratic duplicate-attribute check):
-    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    # Path: kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
     #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus-lockstep 0.4.4 -> zbus_xml 4.0.0 -> quick-xml 0.30.0
-    # Raison : utilise uniquement pour l'introspection D-Bus AT-SPI2 locale sous Linux, jamais sur des
-    #   emails ou XML distants non fiables ; aucune mise a jour compatible sous blitz-shell 0.2.3
-    #   (corrige uniquement a partir de accesskit_unix/atspi plus recents dans blitz-shell 0.3).
-    # revoir au plus tard le 2027-03-01
+    # Reason: only used for local AT-SPI2 D-Bus introspection on Linux, never on untrusted remote
+    #   emails or XML; no compatible update under blitz-shell 0.2.3
+    #   (fixed only from the more recent accesskit_unix/atspi in blitz-shell 0.3).
+    # review no later than 2027-03-01
     "RUSTSEC-2026-0194",
     # RUSTSEC-2026-0195 (quick-xml < 0.41.0 unbounded xmlns allocation in NsReader):
-    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    # Path: kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
     #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus-lockstep 0.4.4 -> zbus_xml 4.0.0 -> quick-xml 0.30.0
-    # Raison : utilise uniquement pour l'introspection D-Bus AT-SPI2 locale sous Linux, jamais sur des
-    #   emails ou XML distants non fiables ; aucune mise a jour compatible sous blitz-shell 0.2.3.
-    # revoir au plus tard le 2027-03-01
+    # Reason: only used for local AT-SPI2 D-Bus introspection on Linux, never on untrusted remote
+    #   emails or XML; no compatible update under blitz-shell 0.2.3.
+    # review no later than 2027-03-01
     "RUSTSEC-2026-0195",
     # RUSTSEC-2026-0543 (chrono unmaintained notice):
-    # Chemin : kaap-provider-imap / kaap-cli -> async-imap 0.12.0 -> chrono 0.4.46
-    # Raison : avis de maintenance (aucune vulnerabilite) ; async-imap 0.12.0 depend de facon
-    #   inconditionnelle de chrono pour INTERNALDATE. A reevaluer lors d'une future montee d'async-imap.
-    # revoir au plus tard le 2027-06-01
+    # Path: kaap-provider-imap / kaap-cli -> async-imap 0.12.0 -> chrono 0.4.46
+    # Reason: maintenance notice (no vulnerability); async-imap 0.12.0 depends unconditionally
+    #   on chrono for INTERNALDATE. To be reassessed at a future async-imap upgrade.
+    # review no later than 2027-06-01
     "RUSTSEC-2026-0543",
-    # RUSTSEC-2026-0724 (zbus : un champ d'en-tete inconnu coupe le programme du bus D-Bus) :
-    # Chemin : kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
+    # RUSTSEC-2026-0724 (zbus: an unknown header field cuts off the D-Bus bus program):
+    # Path: kaap-desktop -> dioxus-native 0.7.10 -> blitz-shell 0.2.3 -> accesskit_winit 0.23.1
     #   -> accesskit_unix 0.13.1 -> atspi 0.22.0 -> zbus 4.4.0
-    # Raison : deni de service local limite au pont d'accessibilite AT-SPI2 sur le bus de session
-    #   (aucune fuite ni execution de code) ; aucune version 4.x corrigee et aucune mise a jour
-    #   compatible sous blitz-shell 0.2.3. La branche 5.x utilisee par le trousseau
-    #   (keyring -> secret-service) est corrigee en 5.19.1 dans Cargo.lock.
-    #   L'exception est limitee aux dependants directs de zbus 4.4.0 : toute autre crate qui
-    #   tirerait une version touchee fait de nouveau echouer le controle.
-    # revoir au plus tard le 2027-03-01
+    # Reason: local denial of service limited to the AT-SPI2 accessibility bridge on the session bus
+    #   (no leak and no code execution); no fixed 4.x version and no compatible update
+    #   under blitz-shell 0.2.3. The 5.x branch used by the keyring
+    #   (keyring -> secret-service) is fixed in 5.19.1 in Cargo.lock.
+    #   The exception is limited to the direct dependents of zbus 4.4.0: any other crate that
+    #   pulled an affected version makes the check fail again.
+    # review no later than 2027-03-01
     { id = "RUSTSEC-2026-0724", allow = [
         "accesskit_unix@0.13.1",
         "atspi-common@0.6.0",
@@ -80,9 +80,9 @@ ignore = [
 
 [licenses]
 version = 2
-# BSL-1.0 (OSI/FSF Free/Libre, permissive, tiree par clipboard-win/error-code via arboard) et
-# CC0-1.0 (domaine public, FSF Free/Libre, tiree par hexf-parse via naga/wgpu) sont compatibles
-# avec AGENTS.md (MIT/Apache-2.0 preferees, sans copyleft ni restriction incompatible).
+# BSL-1.0 (OSI/FSF Free/Libre, permissive, pulled by clipboard-win/error-code via arboard) and
+# CC0-1.0 (public domain, FSF Free/Libre, pulled by hexf-parse via naga/wgpu) are compatible
+# with AGENTS.md (MIT/Apache-2.0 preferred, no copyleft and no incompatible restriction).
 allow = [
     "MIT",
     "Apache-2.0",

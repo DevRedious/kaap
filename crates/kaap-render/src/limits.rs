@@ -23,6 +23,11 @@ pub const MAX_RAW_ELEMENTS: usize = 40_000;
 /// needs no stack, but its work grows with the depth times the size.
 pub const MAX_RAW_DEPTH: usize = 1_024;
 
+/// Attributes of a single tag of the raw HTML part. The HTML parser compares
+/// each attribute with all those before it: a tag with a hundred thousand
+/// attributes takes it half a minute.
+pub const MAX_TAG_ATTRIBUTES: usize = 128;
+
 /// Number of elements of a displayed message.
 pub const MAX_ELEMENTS: usize = 20_000;
 

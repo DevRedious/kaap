@@ -19,6 +19,7 @@
 pub mod limits;
 mod shape;
 mod structure;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -442,6 +443,11 @@ fn sanitize_fragment(input: &str, allow_remote: bool) -> Result<Fragment, HtmlRe
     }
     let (without_styles, _dropped_styles) = extract_style_blocks(input);
     let without_styles = reveal_unclosed_hidden_content(&without_styles);
+    // The parser compares every attribute of a tag with all those before:
+    // a tag crowded with attributes never reaches it.
+    if tags::has_crowded_tag(&without_styles, limits::MAX_TAG_ATTRIBUTES) {
+        return Err(HtmlRefusal::TooComplex);
+    }
     // What the parser of the sanitizer would build, before it builds it: a
     // short fragment can make it build millions of elements.
     shape::measure(
@@ -712,8 +718,14 @@ const REOPENED_TAGS: [&str; 7] = [
 
 /// Drops the opening tag of hidden elements that are never closed, and the
 /// opening of a comment that is never closed.
+///
+/// Each search starts where the previous one ended and none is repeated: the
+/// time is proportional to the size of the mail, times the handful of names
+/// looked for.
 fn reveal_unclosed_hidden_content(html: &str) -> std::borrow::Cow<'_, str> {
     let lower = html.to_ascii_lowercase();
+    // Without a `>` there is no tag to drop at all.
+    let last_tag_end = lower.rfind('>');
     // Byte ranges to drop, found on the lower-case copy: ASCII case changes
     // keep every position.
     let mut dropped: Vec<(usize, usize)> = Vec::new();
@@ -721,7 +733,9 @@ fn reveal_unclosed_hidden_content(html: &str) -> std::borrow::Cow<'_, str> {
         let closed_until = lower.rfind(&format!("</{name}")).unwrap_or(0);
         let opening = format!("<{name}");
         let mut from = closed_until;
-        while let Some(found) = lower[from..].find(&opening) {
+        while last_tag_end.is_some_and(|last| from < last)
+            && let Some(found) = lower[from..].find(&opening)
+        {
             let start = from + found;
             let after = start + opening.len();
             from = after;
@@ -729,9 +743,16 @@ fn reveal_unclosed_hidden_content(html: &str) -> std::borrow::Cow<'_, str> {
                 .chars()
                 .next()
                 .is_some_and(|next| next.is_ascii_whitespace() || next == '>' || next == '/');
-            if is_tag && let Some(end) = lower[after..].find('>') {
-                dropped.push((start, after + end + 1));
+            if !is_tag {
+                continue;
             }
+            let Some(end) = lower[after..].find('>') else {
+                break;
+            };
+            dropped.push((start, after + end + 1));
+            // What lies before that `>` is inside the tag just dropped: the
+            // search never comes back to it.
+            from = after + end + 1;
         }
     }
     let commented_until = lower.rfind("-->").unwrap_or(0);
@@ -937,6 +958,9 @@ fn sanitize_document(input: &str, allow_remote: bool) -> Option<String> {
     }
     let (without_styles, extracted_styles) = extract_style_blocks(input);
     let without_styles = reveal_unclosed_hidden_content(&without_styles);
+    if tags::has_crowded_tag(&without_styles, limits::MAX_TAG_ATTRIBUTES) {
+        return None;
+    }
     shape::measure(&without_styles, limits::MAX_RAW_ELEMENTS, limits::MAX_DEPTH)?;
     let filtered_styles: Vec<String> = extracted_styles
         .into_iter()

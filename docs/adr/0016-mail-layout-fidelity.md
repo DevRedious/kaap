@@ -64,6 +64,15 @@ The box of the mail (`.k-mail__html`) had `overflow: hidden`: a mail wider than 
 
 `kaap-desktop` now builds its log filter from `RUST_LOG`. Without it, the default is `info,html5ever=error`: the same level as before for everything, errors only for `html5ever`. Any value of `RUST_LOG` replaces the default as a whole (`RUST_LOG=html5ever=warn`, `RUST_LOG=trace`).
 
+### Cost of what runs before the limits
+
+The steps above run before `shape::measure`, so the limits of ADR-0015 do not protect them. Each must cost a time proportional to the size of the mail.
+
+- **Unclosed hidden elements.** The first version looked for a `>` after each `<title`, and read the rest of the mail each time there was none: 27 seconds for 2 MiB of `<title`. The search now stops when no `>` is left, and resumes after the tag it has just dropped. Tests prepare 2 MiB of each element of the list, closed or not, with and without `>`, in upper case, and of unclosed comments, and compare the time with a quarter of the size.
+- **Tags crowded with attributes.** Found while looking for the same defect elsewhere, and older than this change: the tokenizer of `html5ever` compares each attribute of a tag with all those before it. One tag with 230,000 attributes took 38 seconds, in the sanitizer and in the measure alike. A tag may now hold 128 attributes (`MAX_TAG_ATTRIBUTES`); beyond that the plain text is displayed. Where a tag starts depends on what the parser made of everything before (a comment, a `<style>`, an `<svg>`), so the scan follows every possible reading at once and keeps the largest count: it can refuse a mail a parser would have read quickly, never the reverse.
+- **Checked and linear**: `extract_style_blocks`, `replace_cid_uris`, the cell padding and the blocks around tables. A test prepares eight times more cells and framed tables and compares the times.
+- **Not changed**: closing tags without their opening tag, inside a thousand nested elements, cost the parser a walk of those elements each. The time stays proportional to the size (1.8 seconds for 2 MiB in a release build), with a large factor.
+
 ## Checked and left as it is
 
 - **`border-radius` on a cell** (`0 8px 8px 0`): Blitz draws it. A test checks the painted corners. The corners looked square in the real mail because the table overflowed its card.

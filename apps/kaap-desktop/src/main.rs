@@ -19,6 +19,7 @@ use anyhow::Context as _;
 use kaap_core::SecretStore;
 use kaap_desktop::app::{AppContext, Opening};
 use kaap_desktop::backend::{Backend, SystemBrowser};
+use kaap_desktop::logging;
 use kaap_desktop::net::RemoteGate;
 use kaap_desktop::shell;
 use kaap_provider::ProviderAdapter;
@@ -29,6 +30,7 @@ use tracing::info;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
+        .with_env_filter(logging::filter(std::env::var("RUST_LOG").ok().as_deref()))
         .try_init()
         .map_err(|err| anyhow::anyhow!("failed to initialize tracing subscriber: {err}"))?;
     info!("Starting KAAP desktop shell");

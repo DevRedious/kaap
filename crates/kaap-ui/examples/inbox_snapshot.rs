@@ -159,6 +159,9 @@ fn screens() -> Vec<(&'static str, AppView, Scroll)> {
     cut_text.reading = inbox_view::cut_text_reading();
     cut_text.focus = kaap_ui::inbox::FocusRequest::default();
 
+    let mut card_mail = inbox_view::sample_inbox();
+    card_mail.reading = inbox_view::card_reading();
+
     vec![
         ("inbox", inbox(inbox_view::sample_inbox()), Scroll::Top),
         ("inbox-collapsed", inbox(collapsed), Scroll::Top),
@@ -173,6 +176,7 @@ fn screens() -> Vec<(&'static str, AppView, Scroll)> {
         ("text-mail", inbox(text_mail), Scroll::Top),
         ("long-mail-top", inbox(long_mail.clone()), Scroll::Top),
         ("long-mail-bottom", inbox(long_mail), Scroll::Bottom),
+        ("card-mail", inbox(card_mail), Scroll::Top),
         ("mail-too-heavy", inbox(too_heavy), Scroll::Top),
         ("text-cut", inbox(cut_text), Scroll::Top),
         (

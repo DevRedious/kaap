@@ -1840,9 +1840,12 @@ main {
   color: var(--kaap-text-primary);
 }
 
+/* A mail wider than the pane scrolls sideways inside its own box: nothing
+ * is cut, and nothing leaves the box. */
 .k-mail__html {
   position: relative;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .k-mail__html a {

@@ -20,6 +20,7 @@ blitz-traits = { workspace = true }
 dioxus-native = { workspace = true }
 dioxus-native-dom = { workspace = true }
 keyboard-types = { workspace = true }
+parley = { workspace = true }
 png = { workspace = true }
 
 [lints]

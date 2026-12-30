@@ -192,18 +192,39 @@ fn newsletter(levels: usize) -> String {
 }
 
 #[test]
-fn ordinary_newsletters_with_deep_tables_are_not_touched() -> TestResult {
+fn ordinary_newsletters_with_deep_tables_only_gain_a_block_around_each_table() -> TestResult {
     for levels in [30, 40, 50] {
         let body = newsletter(levels);
         let mail = prepare(html_mail(&body))?;
         assert_eq!(mail.html_refusal, None);
-        // Not a byte differs: nothing was flattened, wrapped or dropped.
-        assert_eq!(mail.html.trim_end(), body, "{levels} levels of tables");
-        assert!(depth_of(&mail.html) > 4 * levels);
+        // Nothing is flattened, wrapped in a cell or dropped. The only
+        // changes are the two Blitz needs: a block around a table sized in
+        // percent when it sits in a cell, and `cellpadding` written on the
+        // cells.
+        assert_eq!(mail.html.matches("<div><table").count(), levels - 1);
+        let plain = mail
+            .html
+            .trim_end()
+            .replace("<div><table", "<table")
+            .replace("</table></div>", "</table>")
+            .replace("padding:0px;padding:2px", "padding:2px")
+            .replace(" style=\"padding:0px\"", "");
+        assert_eq!(plain, body, "{levels} levels of tables");
+        assert!(depth_of(&mail.html) > 5 * levels - 5);
     }
-    // The deepest mail that fits is left alone too.
+    // The deepest mail that fits is left alone.
     let body = nested("<div>", "</div>", MAX_DEPTH);
     assert_eq!(prepare(html_mail(&body))?.html.trim_end(), body);
+    // So is a mail of nothing but tables, as deep as the limit allows, with
+    // a block around each: it is still displayed formatted.
+    let tables = nested(
+        "<table width=\"100%\"><tbody><tr><td>",
+        "</td></tr></tbody></table>",
+        MAX_DEPTH / 4,
+    );
+    let mail = prepare(html_mail(&tables))?;
+    assert_eq!(mail.html_refusal, None);
+    assert_eq!(mail.html.matches("<div>").count(), MAX_DEPTH / 4 - 1);
     Ok(())
 }
 

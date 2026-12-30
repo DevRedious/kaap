@@ -35,9 +35,10 @@ pub const MAX_DEPTH: usize = 256;
 pub const GRID_DEPTH_COST: usize = 4;
 
 /// Depth Blitz may reach when it reads the displayed fragment again. The
-/// repairs made for Blitz add levels to a broken table; a fragment that
+/// repairs made for Blitz add levels: cells around what is lost in a broken
+/// table, and a block around each table sized in percent. A fragment that
 /// would go beyond this is not displayed formatted.
-pub const MAX_PARSED_DEPTH: usize = 320;
+pub const MAX_PARSED_DEPTH: usize = 384;
 
 /// Text of a displayed HTML message, in bytes, markup excluded.
 pub const MAX_HTML_TEXT_BYTES: usize = 256 * 1024;

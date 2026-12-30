@@ -6,6 +6,7 @@
 //! a window or the network.
 
 use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kaap_render::limits::{
@@ -22,9 +23,15 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// on worker threads of 2 MiB; half of it must be plenty.
 const PREPARATION_STACK: usize = 1024 * 1024;
 
-/// Longest preparation accepted for one mail, in a debug build on a busy
-/// machine. The slowest mail here takes less than a second.
-const PREPARATION_TIME: Duration = Duration::from_secs(20);
+/// Longest preparation accepted for one mail, in a debug build on a slow
+/// machine. The slowest mail here takes about two seconds on the machine it
+/// was written on, and ten times that on a shared Windows runner.
+const PREPARATION_TIME: Duration = Duration::from_secs(60);
+
+/// One preparation is timed at a time: the tests of this file run on several
+/// threads, and megabytes of mail prepared side by side slow each other down
+/// by what the others happen to be doing.
+static TIMING: Mutex<()> = Mutex::new(());
 
 /// Levels of the mails nested far beyond any limit.
 const HUGE: usize = 100_000;
@@ -39,6 +46,7 @@ fn html_mail(body: &str) -> String {
 /// Prepares a mail the way the application does, on a small stack, and
 /// checks it took a bounded time.
 fn prepare(raw: String) -> Result<EmbeddedMail, Box<dyn std::error::Error>> {
+    let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     let started = Instant::now();
     let mail = std::thread::Builder::new()
         .stack_size(PREPARATION_STACK)
@@ -507,6 +515,7 @@ fn the_preparation_time_grows_with_the_size_of_the_mail() {
         let raw = html_mail(&block.repeat(blocks));
         (0..5)
             .map(|_| {
+                let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
                 let started = Instant::now();
                 let mail = prepare_eml_embedded(raw.as_bytes(), false);
                 assert!(mail.is_ok_and(|mail| mail.html_refusal.is_none()));
@@ -674,6 +683,7 @@ fn cell_padding_and_table_frames_cost_what_the_mail_weighs() {
             let raw = html_mail(body);
             (0..5)
                 .map(|_| {
+                    let _one_at_a_time = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
                     let started = Instant::now();
                     let mail = prepare_eml_embedded(raw.as_bytes(), false);
                     assert!(mail.is_ok_and(|mail| mail.html_refusal.is_none()), "{name}");

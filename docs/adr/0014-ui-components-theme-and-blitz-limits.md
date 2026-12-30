@@ -1,91 +1,91 @@
-# 0014 : Composants d'interface, jetons de thème et limites de Blitz
+# 0014: Interface components, theme tokens and Blitz limits
 
-- **Statut** : Accepté
-- **Date** : 2026-12-29
+- **Status**: Accepted
+- **Date**: 2026-12-29
 
-## Contexte et problème
+## Context and problem
 
-L'interface desktop de KAAP se construit à partir de maquettes Figma ([docs/design/mockups](../design/mockups/)) avec Dioxus Native ([ADR-0002](0002-dioxus-native-ui.md)). Dioxus Native s'appuie sur Blitz, dont le support CSS et DOM est partiel. Bâtir des écrans sur une propriété absente donnerait une interface fausse sans erreur de compilation.
+The KAAP desktop interface is built from Figma mockups ([docs/design/mockups](../design/mockups/)) with Dioxus Native ([ADR-0002](0002-dioxus-native-ui.md)). Dioxus Native relies on Blitz, whose CSS and DOM support is partial. Building screens on a missing property would give a wrong interface with no compile error.
 
-Il faut donc fixer trois choses avant les écrans : d'où viennent les couleurs, comment les composants sont écrits, et quelles limites de Blitz s'appliquent à la version verrouillée (`dioxus-native 0.7.10`, `blitz-dom 0.2.4`, `blitz-paint 0.2.1`, `stylo 0.8.0`, `taffy 0.9.2`).
+Three things must therefore be fixed before the screens: where the colors come from, how the components are written, and which Blitz limits apply to the locked version (`dioxus-native 0.7.10`, `blitz-dom 0.2.4`, `blitz-paint 0.2.1`, `stylo 0.8.0`, `taffy 0.9.2`).
 
-## Décision retenue
+## Decision
 
-### Jetons de thème typés, une seule source
+### Typed theme tokens, a single source
 
-- La palette vit dans `crates/kaap-ui/src/theme.rs` (`Token`, `ThemeMode`, `ThemeChoice`). Les propriétés CSS `--kaap-*` et les fichiers `assets/brand/colors/kaap-tokens.css` et `kaap-tokens.json` en sont générés (`cargo run -p kaap-ui --example export_tokens`). Un test échoue si les fichiers divergent.
-- Trois choix de thème : sombre, clair, système. Le choix système repose sur `@media (prefers-color-scheme)`, que Blitz évalue à partir du thème de la fenêtre.
-- La feuille `components.css` n'utilise que des jetons : un test refuse toute couleur écrite en dur et toute propriété inconnue.
-- Chaque couple texte et fond utilisé est déclaré dans `CONTRAST_PAIRS`. Un test vérifie qu'il atteint 7:1 dans les deux thèmes. Un contrôle désactivé garde lui aussi 7:1 (`text-muted` sur `bg-hover`).
-- Jetons ajoutés à la palette de marque : fonds et bordures des bannières d'erreur et d'avertissement (valeurs des maquettes), `bg-on-accent-tint` pour la capsule de raccourci (calculé par composition) et `focus-gap` pour l'espace de l'anneau de focus.
+- The palette lives in `crates/kaap-ui/src/theme.rs` (`Token`, `ThemeMode`, `ThemeChoice`). The `--kaap-*` CSS properties and the `assets/brand/colors/kaap-tokens.css` and `kaap-tokens.json` files are generated from it (`cargo run -p kaap-ui --example export_tokens`). A test fails if the files diverge.
+- Three theme choices: dark, light, system. The system choice relies on `@media (prefers-color-scheme)`, which Blitz evaluates from the theme of the window.
+- The `components.css` sheet only uses tokens: a test refuses any hard-coded color and any unknown property.
+- Every text and background pair used is declared in `CONTRAST_PAIRS`. A test checks that it reaches 7:1 in both themes. A disabled control also keeps 7:1 (`text-muted` on `bg-hover`).
+- Tokens added to the brand palette: backgrounds and borders of the error and warning banners (values from the mockups), `bg-on-accent-tint` for the shortcut capsule (computed by compositing) and `focus-gap` for the gap of the focus ring.
 
-### Composants
+### Components
 
-- `kaap-ui` expose des composants de présentation : ils reçoivent des valeurs et émettent des rappels. Aucun accès au stockage, au trousseau ni au réseau.
-- Chaque état interactif existe aussi comme classe (`is-hover`, `is-pressed`, `is-focus`), ce qui permet à la galerie de montrer tous les états sans pointeur.
-- La galerie est un exemple cargo (`gallery`, fenêtré, et `gallery_snapshot`, rendu en PNG sans fenêtre), avec des libellés neutres. Elle n'ouvre ni profil ni trousseau.
-- Icônes Phosphor (MIT), seuls les SVG utilisés sont embarqués.
+- `kaap-ui` exposes presentation components: they receive values and emit callbacks. No access to storage, to the keyring or to the network.
+- Each interactive state also exists as a class (`is-hover`, `is-pressed`, `is-focus`), which lets the gallery show all the states without a pointer.
+- The gallery is a cargo example (`gallery`, windowed, and `gallery_snapshot`, rendered to PNG without a window), with neutral labels. It opens neither a profile nor a keyring.
+- Phosphor icons (MIT), only the SVGs used are embedded.
 
-### Limites de Blitz et contournements
+### Blitz limits and workarounds
 
-Chaque ligne a été vérifiée dans le code source de la version verrouillée, puis par rendu ou par test.
+Each row was verified in the source code of the locked version, then by rendering or by test.
 
-| Sujet | Constat | Contournement |
+| Subject | Finding | Workaround |
 |---|---|---|
-| Grille CSS | Prise en charge (`taffy` avec `grid`). Une colonne `1fr` ne rétrécit pas sous son contenu. Une ligne laissée implicite prend la hauteur de son contenu, même si la grille a une hauteur fixe : les colonnes s'arrêtent alors avant le bas de la fenêtre. | `minmax(0, 1fr)` pour les colonnes, et `grid-template-rows: minmax(0, 1fr)` pour une grille qui doit remplir sa hauteur. Un test mesure les trois colonnes de la boîte de réception avec 0, 1 et 50 messages. |
-| Ellipse | `text-overflow` n'existe pas : une ligne trop longue est seulement coupée. | `overflow: hidden` et raccourcissement en Rust sur un budget de caractères (`ellipsize`). |
-| Pseudo-classes | `:hover`, `:active`, `:focus` et `:checked` fonctionnent. `:focus-visible`, `:focus-within`, `:disabled` et `:placeholder-shown` ne correspondent jamais. | Anneau de focus sur `:focus`, états par classes. |
-| Événements de focus | Blitz n'émet ni `focus` ni `blur` vers Dioxus. | Le champ `input` porte lui-même la bordure et l'anneau, les icônes sont posées autour. |
-| Focalisabilité | Elle est calculée à la création de l'élément, avant que Dioxus ne pose les attributs. `tabindex` et `disabled` sont donc sans effet : seuls `button`, `input` et les liens sont focalisables, et ils le restent. | Un contrôle désactivé est rendu avec une autre balise (`span`), il sort ainsi de l'ordre de tabulation. |
-| Tabulation | `Tab` passe au contrôle suivant dans l'ordre du document. Il faut qu'un contrôle ait déjà le focus. `Maj+Tab` n'existe pas. | La fonctionnalité `autofocus` de `dioxus-native` donnera le focus initial avec les écrans. `Maj+Tab` reste une dette. |
-| Activation au clavier | `Entrée` et `Espace` ne déclenchent pas de clic sur un bouton. | Chaque composant de type bouton traite ces deux touches. |
-| Texte d'invite | L'attribut `placeholder` n'est pas dessiné, et `pointer-events` n'existe pas. | Le composant dessine son texte d'invite sous un `input` transparent, pour que le clic atteigne le champ. |
-| Champ secret | `type="password"` n'est pas masqué : le texte est dessiné en clair. Le curseur est dessiné en noir, et la sélection suit la largeur réelle des caractères. `Ctrl+C` et `Ctrl+X` copient depuis n'importe quel champ, mot de passe compris. | Le vrai texte n'est jamais donné au dessin : le champ a une taille de police et un interligne nuls et une couleur transparente, ce qui supprime aussi le curseur et la sélection de Blitz. Le composant dessine un point de largeur fixe par caractère et son propre curseur après le dernier point. Copier et couper sont annulés, coller reste possible. Le secret n'est dans aucun nœud de texte. Un test compare les pixels de deux secrets de même longueur, au repos, avec le focus, avec tout sélectionné et pendant la saisie. |
-| Curseur des champs | Le curseur de saisie est toujours noir, quelle que soit la couleur du texte. | Un champ en cours de saisie prend un fond clair dans les deux thèmes (jetons `field-active-bg`, `field-active-text` et `field-active-muted`), appliqué au champ de recherche : le curseur noir s'y voit. Le texte d'invite, la loupe et la capsule du raccourci prennent `field-active-muted`, à 7:1 sur ce fond. Blitz n'ayant pas `:focus-within`, ces éléments suivent le champ dans le document et un sélecteur de frère (`:focus ~`) les recolore. Un test de rendu le vérifie en thème sombre. Les autres champs ordinaires suivront avec leurs écrans. Le champ secret dessine son propre curseur. |
-| Police des champs | Un `input` ne reçoit que la taille, l'interligne et la couleur. La famille et la graisse sont ignorées. | Aucun : le texte saisi utilise la police sans empattement du système. |
-| Polices embarquées | `@font-face` n'est chargé que depuis une feuille liée, pas depuis un `<style>`. La famille déclarée est ignorée, la police garde son nom interne. Le format doit être écrit `format("ttf")`. | Feuille de polices en `<link>` avec une URL `data:`, et une pile de polices par graisse (`--kaap-font-sans-semibold`, etc.). |
-| SVG | Le SVG en ligne est rendu par `usvg`, sans lien avec le CSS : `currentColor` n'est pas résolu. | Chaque icône est émise deux fois, une par thème, avec sa couleur. La feuille montre la bonne. |
-| Anneau de focus | `outline` est dessiné sur le bord de l'élément, `outline-offset` est ignoré. Une ombre sans flou n'est pas dessinée du tout. Une ombre interne avec étalement remplit tout l'élément. Un `input` et un élément en `overflow: hidden` coupent leurs propres ombres. | Anneau en deux ombres externes avec un flou de 0,3 px : 2 px de `focus-gap`, puis 2 px d'accent. Les champs et les lignes de message, jamais remplis d'accent, gardent un `outline` de 2 px. L'état pressé du bouton principal utilise une bordure. Des tests de rendu vérifient l'espace, l'épaisseur et le contraste de 3:1. |
-| Peinture | `blitz-paint` tient ses compteurs de calques dans des variables globales : deux peintures simultanées dans le même processus se corrompent. | Les tests peignent sous un verrou. L'application n'a qu'un fil de rendu. |
-| Transitions | Les transitions de couleur fonctionnent. `prefers-reduced-motion` ne correspond jamais, ni dans un sens ni dans l'autre. | Transitions de 120 ms sur les couleurs seulement, retirées sous `prefers-reduced-motion: reduce` pour les moteurs qui le gèrent. |
-| Accessibilité | L'arbre AccessKit est construit à partir du nom des balises et du texte. `role` et `aria-*` ne sont pas lus. | Balises natives (`button`, `input`, `h1`, `section`), et texte masqué (`k-sr-only`) dans les contrôles sans libellé visible. Les attributs ARIA restent écrits pour l'avenir. |
-| Propagation des événements | Blitz remet l'événement à chaque ancêtre tour à tour, et Dioxus le fait remonter à chaque fois : un gestionnaire posé sur un ancêtre s'exécute une fois par ancêtre intermédiaire. | Le gestionnaire de raccourcis de l'écran arrête la propagation dès son premier appel. Les actions par défaut (saisie, Tab) ne sont pas touchées. |
-| Donner le focus | Aucun appel ne donne le focus à un élément (`onmounted` n'est pas implémenté). Quand l'élément qui porte le focus disparaît, le clavier ne répond plus. `autofocus` agit à chaque création de l'élément : un élément retiré puis remis reprend le focus. | Fonction `autofocus` de `dioxus-native` : l'élément visé est remonté avec `autofocus` quand le modèle de vue le demande. Chaque demande n'est servie qu'une fois, par des clés de montage tenues par l'écran ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). Un contrôle n'est jamais désactivé pendant qu'il peut porter le focus. |
-| Clic et focus | Un clic hors d'un champ de saisie retire le focus, y compris sur un bouton. Une touche pressée sans focus est remise à l'élément racine du document, au-dessus de l'application : aucun gestionnaire Dioxus ne la voit. `Tab` ne fait rien non plus sans focus. | La racine de l'écran demande le focus à chaque clic (`RestoreFocus`). |
-| Colonne flexible qui défile | Un enfant avec `overflow: hidden` rétrécit à la place restante au lieu de déborder : la zone ne défile pas. La position de défilement d'un conteneur réutilisé est gardée. | `flex-shrink: 0` sur les enfants, et conteneur remonté quand son contenu change de nature. |
-| Tableaux | Pas de boîtes anonymes : une partie de tableau mal placée perd son texte, ou le fait écrire sur la sortie standard. `align="center"` sur `table` centre le contenu, pas le tableau. | Réparation du fragment dans `kaap-render` ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
-| Position de défilement | Les zones `overflow: auto` défilent, mais la position n'est pas remontée à Dioxus. | Liste paginée plutôt que virtualisée ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
-| `text-transform` | Sans effet. | Les intitulés en capitales sont écrits en capitales. |
-| Réseau et liens | `launch_cfg` impose un fournisseur réseau qui télécharge tout et un fournisseur de navigation qui ouvre les liens sans les montrer. | Lancement de la fenêtre assemblé dans `kaap-desktop`, avec un verrou réseau et un intercepteur de liens ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
+| CSS grid | Supported (`taffy` with `grid`). A `1fr` column does not shrink below its content. A row left implicit takes the height of its content, even if the grid has a fixed height: the columns then stop before the bottom of the window. | `minmax(0, 1fr)` for the columns, and `grid-template-rows: minmax(0, 1fr)` for a grid that must fill its height. A test measures the three columns of the inbox with 0, 1 and 50 messages. |
+| Ellipsis | `text-overflow` does not exist: a line that is too long is only cut. | `overflow: hidden` and shortening in Rust on a character budget (`ellipsize`). |
+| Pseudo-classes | `:hover`, `:active`, `:focus` and `:checked` work. `:focus-visible`, `:focus-within`, `:disabled` and `:placeholder-shown` never match. | Focus ring on `:focus`, states by classes. |
+| Focus events | Blitz emits neither `focus` nor `blur` to Dioxus. | The `input` field itself carries the border and the ring, the icons are placed around it. |
+| Focusability | It is computed when the element is created, before Dioxus sets the attributes. `tabindex` and `disabled` therefore have no effect: only `button`, `input` and links are focusable, and they stay so. | A disabled control is rendered with another tag (`span`), which takes it out of the tab order. |
+| Tabbing | `Tab` moves to the next control in document order. A control must already have the focus. `Shift+Tab` does not exist. | The `autofocus` feature of `dioxus-native` will give the initial focus with the screens. `Shift+Tab` remains a debt. |
+| Keyboard activation | `Enter` and `Space` do not trigger a click on a button. | Each button-like component handles these two keys. |
+| Placeholder text | The `placeholder` attribute is not drawn, and `pointer-events` does not exist. | The component draws its placeholder text under a transparent `input`, so that the click reaches the field. |
+| Secret field | `type="password"` is not masked: the text is drawn in clear. The caret is drawn in black, and the selection follows the real width of the characters. `Ctrl+C` and `Ctrl+X` copy from any field, password included. | The real text is never given to the drawing: the field has a zero font size and line height and a transparent color, which also removes the caret and the selection of Blitz. The component draws one fixed-width dot per character and its own caret after the last dot. Copy and cut are cancelled, paste stays possible. The secret is in no text node. A test compares the pixels of two secrets of the same length, at rest, with the focus, with everything selected and during typing. |
+| Field caret | The text caret is always black, whatever the color of the text. | A field being typed in takes a light background in both themes (`field-active-bg`, `field-active-text` and `field-active-muted` tokens), applied to the search field: the black caret is visible on it. The placeholder text, the magnifying glass and the shortcut capsule take `field-active-muted`, at 7:1 on this background. Since Blitz has no `:focus-within`, these elements follow the field in the document and a sibling selector (`:focus ~`) recolors them. A rendering test checks it in the dark theme. The other ordinary fields will follow with their screens. The secret field draws its own caret. |
+| Field font | An `input` only receives the size, the line height and the color. The family and the weight are ignored. | None: the typed text uses the sans-serif font of the system. |
+| Embedded fonts | `@font-face` is only loaded from a linked sheet, not from a `<style>`. The declared family is ignored, the font keeps its internal name. The format must be written `format("ttf")`. | Font sheet as a `<link>` with a `data:` URL, and one font stack per weight (`--kaap-font-sans-semibold`, etc.). |
+| SVG | Inline SVG is rendered by `usvg`, with no link to the CSS: `currentColor` is not resolved. | Each icon is emitted twice, once per theme, with its color. The sheet shows the right one. |
+| Focus ring | `outline` is drawn on the edge of the element, `outline-offset` is ignored. A shadow without blur is not drawn at all. An inset shadow with spread fills the whole element. An `input` and an element with `overflow: hidden` cut their own shadows. | Ring made of two outer shadows with a blur of 0.3 px: 2 px of `focus-gap`, then 2 px of accent. Fields and message rows, never filled with accent, keep a 2 px `outline`. The pressed state of the primary button uses a border. Rendering tests check the gap, the thickness and the 3:1 contrast. |
+| Painting | `blitz-paint` keeps its layer counters in global variables: two simultaneous paints in the same process corrupt each other. | The tests paint under a lock. The application has a single rendering thread. |
+| Transitions | Color transitions work. `prefers-reduced-motion` never matches, in either direction. | 120 ms transitions on colors only, removed under `prefers-reduced-motion: reduce` for the engines that handle it. |
+| Accessibility | The AccessKit tree is built from the tag names and the text. `role` and `aria-*` are not read. | Native tags (`button`, `input`, `h1`, `section`), and hidden text (`k-sr-only`) in the controls without a visible label. ARIA attributes stay written for the future. |
+| Event propagation | Blitz delivers the event to each ancestor in turn, and Dioxus bubbles it each time: a handler set on an ancestor runs once per intermediate ancestor. | The shortcut handler of the screen stops the propagation at its first call. Default actions (typing, Tab) are not affected. |
+| Giving focus | No call gives the focus to an element (`onmounted` is not implemented). When the element that carries the focus disappears, the keyboard no longer responds. `autofocus` acts at each creation of the element: an element removed then put back takes the focus again. | `autofocus` feature of `dioxus-native`: the targeted element is remounted with `autofocus` when the view model asks for it. Each request is served only once, through mount keys held by the screen ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). A control is never disabled while it can carry the focus. |
+| Click and focus | A click outside an input field removes the focus, including on a button. A key pressed without focus is delivered to the root element of the document, above the application: no Dioxus handler sees it. `Tab` does nothing either without focus. | The root of the screen requests the focus at each click (`RestoreFocus`). |
+| Scrolling flex column | A child with `overflow: hidden` shrinks to the remaining space instead of overflowing: the area does not scroll. The scroll position of a reused container is kept. | `flex-shrink: 0` on the children, and container remounted when its content changes in nature. |
+| Tables | No anonymous boxes: a misplaced table part loses its text, or has it written to standard output. `align="center"` on `table` centers the content, not the table. | Repair of the fragment in `kaap-render` ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
+| Scroll position | `overflow: auto` areas scroll, but the position is not reported back to Dioxus. | Paginated list rather than virtualized ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
+| `text-transform` | No effect. | Uppercase headings are written in uppercase. |
+| Network and links | `launch_cfg` imposes a network provider that downloads everything and a navigation provider that opens links without showing them. | Window launch assembled in `kaap-desktop`, with a network lock and a link interceptor ([ADR-0015](0015-inbox-screen-wiring-and-mail-isolation.md)). |
 
-### Écarts sur les couleurs
+### Deviations on colors
 
-- **Capsule de raccourci en thème clair** : le cahier des charges demandait 20 % de `text-on-accent` sur le bouton principal. Le texte blanc n'y atteint que 5,3:1. La teinte est fixée à 8 %, la plus forte qui garde 7:1 (7,2:1), valeur validée. Le thème sombre garde les 16 % demandés.
-- **`bg-hover` en thème clair** : `E2E5EA` au lieu de `EEF0F3`, qui était identique à `bg-sidebar` et rendait invisibles le survol et la sélection d'un dossier.
+- **Shortcut capsule in the light theme**: the specification asked for 20% of `text-on-accent` on the primary button. White text only reaches 5.3:1 on it. The tint is set to 8%, the strongest that keeps 7:1 (7.2:1), a validated value. The dark theme keeps the requested 16%.
+- **`bg-hover` in the light theme**: `E2E5EA` instead of `EEF0F3`, which was identical to `bg-sidebar` and made the hover and the selection of a folder invisible.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Bibliothèque de composants existante (Rust/UI, composants Dioxus pour le web)
-- **Avantages** : composants prêts, cohérence avec d'autres projets.
-- **Inconvénients** : ces bibliothèques reposent sur Tailwind, sur des API du navigateur ou sur JavaScript, absents de Blitz. Les limites ci-dessus (focus, texte d'invite, SVG) imposent de toute façon des composants écrits pour Blitz.
+### Existing component library (Rust/UI, Dioxus components for the web)
+- **Pros**: ready-made components, consistency with other projects.
+- **Cons**: these libraries rely on Tailwind, on browser APIs or on JavaScript, absent from Blitz. The limits above (focus, placeholder text, SVG) require components written for Blitz anyway.
 
-### Fichier CSS comme source des jetons
-- **Avantages** : lisible par un outil de design, pas de génération.
-- **Inconvénients** : pas de test de contraste possible sans relire le CSS, et les couleurs des icônes doivent être connues en Rust. La palette typée sert les deux besoins.
+### CSS file as the source of the tokens
+- **Pros**: readable by a design tool, no generation.
+- **Cons**: no contrast test possible without rereading the CSS, and the colors of the icons must be known in Rust. The typed palette serves both needs.
 
-### Cases à cocher et interrupteurs natifs de Blitz
-- **Avantages** : rôle d'accessibilité exact pour `input type="checkbox"`.
-- **Inconvénients** : leur dessin est fixé par Blitz et ne suit ni les jetons ni les maquettes.
+### Native Blitz checkboxes and switches
+- **Pros**: exact accessibility role for `input type="checkbox"`.
+- **Cons**: their drawing is fixed by Blitz and follows neither the tokens nor the mockups.
 
-### Icônes en police d'icônes
-- **Avantages** : la couleur suivrait le CSS, une seule copie par icône.
-- **Inconvénients** : une police de plus à embarquer en entier, alors que seules quelques dizaines d'icônes servent.
+### Icons as an icon font
+- **Pros**: the color would follow the CSS, a single copy per icon.
+- **Cons**: one more font to embed in full, whereas only a few dozen icons are used.
 
-## Conséquences
+## Consequences
 
-- Les écrans peuvent s'appuyer sur des composants dont chaque état est visible dans la galerie, dans les deux thèmes.
-- Dettes acceptées : pas de `Maj+Tab`, police du système dans les champs de saisie, ellipse approximative, curseur noir dans les champs ordinaires, rôles ARIA non transmis aux lecteurs d'écran, mouvement réduit non détecté. Le focus initial sera traité avec la fonctionnalité `autofocus` de `dioxus-native`.
-- Dans un champ secret, le curseur dessiné reste après le dernier point : les flèches déplacent le vrai curseur sans que cela se voie. La valeur du secret reste dans l'attribut `value` de l'élément en mémoire, comme pour tout champ contrôlé, mais elle n'est ni dessinée ni exposée à l'arbre d'accessibilité, qui ne lit que les nœuds de texte.
-- Chaque icône produit deux nœuds SVG. Une liste longue devra être virtualisée ou paginée.
-- À chaque montée de version de Dioxus ou de Blitz, relire ce tableau : plusieurs contournements pourront être retirés. Les tests de `crates/kaap-ui/tests/gallery_dom.rs` signalent les changements de comportement sur le focus, le clavier et le survol.
-- Aucune nouvelle crate n'entre dans le verrou : les outils de rendu hors fenêtre (`dioxus-native-dom`, `blitz-paint`, `anyrender`, `anyrender_vello_cpu`, `png`, `keyboard-types`) y étaient déjà, tirés par `dioxus-native`. Ils ne sont utilisés que par les exemples et les tests de `kaap-ui`.
+- The screens can rely on components whose every state is visible in the gallery, in both themes.
+- Accepted debts: no `Shift+Tab`, system font in the input fields, approximate ellipsis, black caret in the ordinary fields, ARIA roles not passed to screen readers, reduced motion not detected. The initial focus will be handled with the `autofocus` feature of `dioxus-native`.
+- In a secret field, the drawn caret stays after the last dot: the arrows move the real caret without this being visible. The value of the secret stays in the `value` attribute of the element in memory, as for any controlled field, but it is neither drawn nor exposed to the accessibility tree, which only reads text nodes.
+- Each icon produces two SVG nodes. A long list will have to be virtualized or paginated.
+- At each Dioxus or Blitz version upgrade, reread this table: several workarounds may be removable. The tests of `crates/kaap-ui/tests/gallery_dom.rs` signal behavior changes on focus, keyboard and hover.
+- No new crate enters the lockfile: the off-window rendering tools (`dioxus-native-dom`, `blitz-paint`, `anyrender`, `anyrender_vello_cpu`, `png`, `keyboard-types`) were already in it, pulled by `dioxus-native`. They are only used by the examples and the tests of `kaap-ui`.

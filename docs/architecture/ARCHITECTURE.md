@@ -1,44 +1,44 @@
-# Architecture technique de KAAP
+# KAAP technical architecture
 
-KAAP suit une architecture hexagonale (Ports et Adaptateurs). Le cœur applicatif ne dépend ni de l'interface graphique, ni de SQLite, ni d'un protocole réseau particulier. Cette séparation garantit la testabilité du domaine métier et l'ajout indépendant de nouveaux fournisseurs ou plateformes.
+KAAP follows a hexagonal architecture (Ports and Adapters). The application core depends neither on the graphical interface, nor on SQLite, nor on a particular network protocol. This separation guarantees the testability of the business domain and the independent addition of new providers or platforms.
 
-## Vue d'ensemble des crates
+## Overview of the crates
 
-L'espace de travail Rust est découpé autour d'un noyau pur, d'un pipeline de rendu email isolé et de crates adaptateurs spécialisés :
+The Rust workspace is split around a pure kernel, an isolated email rendering pipeline and specialized adapter crates:
 
-- `kaap-domain` : entités métier (`AccountId`, `MessageId`, `FolderId`, `ThreadId`, `AttachmentId`, `Account`, `Folder`, `MessageSummary`, `AttachmentMeta`, `MailAddress`, `Timestamp`), règles métier et erreurs typées du domaine. Aucune dépendance I/O, base de données, réseau, runtime asynchrone ou UI.
-- `kaap-provider` : trait commun des fournisseurs (`ProviderAdapter`), endpoint IMAP (`ImapEndpoint`, `ImapTlsMode`), curseurs (`ImapCursor`) et types de synchronisation (`SyncCursor`, `SyncDelta`, `SyncedMessage`, `RemoteMessageId`, `FlagChange`, `MailMutation`, `ProviderCapabilities`, `ProviderError`).
-- `kaap-core` : cas d'usage applicatifs (`SyncService`, `OutboxService`, recherche) et définition des **ports** (traits asynchrones `MailStore`, `OutboxStore`, `SearchIndex`, `SecretStore`, et horloge `Clock`) vers l'extérieur.
-- `kaap-store` : adaptateur de persistance locale sur SQLite, FTS5 et SQLCipher (`rusqlite` avec `bundled-sqlcipher-vendored-openssl`) amorçage partagé du profil applicatif OS (`open_or_init_profile_store`, `default_profile_db_path`) et code de récupération hors ligne de la clé maître (module `recovery`, fichier `recovery.key`, [ADR-0013](../adr/0013-offline-recovery-key-file.md)).
-- `kaap-provider-imap` : adaptateur fournisseur IMAP sur `async-imap`, `tokio-rustls` (`ring`) et `rustls-platform-verifier` (`IMAPS` 993 / `STARTTLS` obligatoire, mapping `SPECIAL-USE`, `ENVELOPE` et `BODYSTRUCTURE`).
-- `kaap-secrets` : port et adaptateur de stockage des mots de passe, jetons OAuth et clé SQLCipher via le trousseau OS (`keyring`), complété en v0.2 par un coffre chiffré optionnel (`Argon2id` + `XChaCha20-Poly1305`).
-- `kaap-render` : pipeline autonome de préparation et de rendu des emails (`mail-parser`, résolution `cid:` vers `data:`, assainissement `ammonia` + `cssparser`, normalisation Blitz, polices de repli `Arimo`/`Tinos`/`Cousine` embarquées, `LocalOnlyNetProvider`, construction `HtmlDocument::from_html`). Ne dépend d'aucun crate UI (`kaap-ui`, `dioxus`, `dioxus-native`, `blitz-shell`).
-- `kaap-ui` : jetons de thème typés (sombre, clair, système), feuille de style, icônes et composants de présentation en **Dioxus Native** (moteur Blitz, rendu Vello). Les composants reçoivent des valeurs et émettent des rappels, sans accès au stockage, au trousseau ni au réseau. Limites de Blitz et contournements : [ADR-0014](../adr/0014-ui-components-theme-and-blitz-limits.md). L'écran de boîte de réception (`kaap_ui::inbox`) reçoit des modèles de vue et émet des actions ; `check-arch` interdit à `kaap-ui` toute dépendance vers les ports, le stockage, le trousseau ou IMAP.
-- `apps/kaap-desktop` : racine de composition desktop. Sa bibliothèque ouvre le profil chiffré, exécute les travaux (lectures locales, synchronisation, chargement des messages) sur le runtime Tokio, tient l'état de la fenêtre en deux transitions synchrones (`begin`, `finish`) et lance la fenêtre avec un verrou réseau et un intercepteur de liens ([ADR-0015](../adr/0015-inbox-screen-wiring-and-mail-isolation.md)).
-- `apps/kaap-cli` : CLI développeur assemblant `kaap-core`, `kaap-store`, `kaap-secrets` et `kaap-provider-imap` (zéro dépendance UI) pour l'ajout vérifié de compte IMAP, la synchronisation incrémentale, la lecture hors ligne et le code de récupération (`recovery create`, `recovery restore`).
-- `apps/mobile` : placeholder pour les futures cibles Android et iOS (v0.4).
-- `backend/relay` : placeholder pour le relais de notifications optionnel sans stockage des corps de mails (v0.6).
-- Futurs crates prévus par la feuille de route : adaptateurs fournisseurs (`kaap-provider-gmail` en v0.2, `kaap-provider-graph` en v0.3), adaptateur entrant `kaap-mcp` (v0.5) et future crate d'IA locale `kaap-ai` (statut : planifiée, voir [ADR-0010](../adr/0010-optional-local-ai.md)).
+- `kaap-domain`: business entities (`AccountId`, `MessageId`, `FolderId`, `ThreadId`, `AttachmentId`, `Account`, `Folder`, `MessageSummary`, `AttachmentMeta`, `MailAddress`, `Timestamp`), business rules and typed domain errors. No I/O, database, network, asynchronous runtime or UI dependency.
+- `kaap-provider`: common trait of the providers (`ProviderAdapter`), IMAP endpoint (`ImapEndpoint`, `ImapTlsMode`), cursors (`ImapCursor`) and synchronization types (`SyncCursor`, `SyncDelta`, `SyncedMessage`, `RemoteMessageId`, `FlagChange`, `MailMutation`, `ProviderCapabilities`, `ProviderError`).
+- `kaap-core`: application use cases (`SyncService`, `OutboxService`, search) and definition of the **ports** (asynchronous traits `MailStore`, `OutboxStore`, `SearchIndex`, `SecretStore`, and the `Clock` clock) toward the outside.
+- `kaap-store`: local persistence adapter on SQLite, FTS5 and SQLCipher (`rusqlite` with `bundled-sqlcipher-vendored-openssl`) shared bootstrap of the OS application profile (`open_or_init_profile_store`, `default_profile_db_path`) and offline recovery code of the master key (`recovery` module, `recovery.key` file, [ADR-0013](../adr/0013-offline-recovery-key-file.md)).
+- `kaap-provider-imap`: IMAP provider adapter on `async-imap`, `tokio-rustls` (`ring`) and `rustls-platform-verifier` (`IMAPS` 993 / mandatory `STARTTLS`, `SPECIAL-USE` mapping, `ENVELOPE` and `BODYSTRUCTURE`).
+- `kaap-secrets`: port and adapter for storing passwords, OAuth tokens and the SQLCipher key through the OS keyring (`keyring`), complemented in v0.2 by an optional encrypted vault (`Argon2id` + `XChaCha20-Poly1305`).
+- `kaap-render`: standalone pipeline for preparing and rendering emails (`mail-parser`, `cid:` to `data:` resolution, `ammonia` + `cssparser` sanitization, Blitz normalization, embedded `Arimo`/`Tinos`/`Cousine` fallback fonts, `LocalOnlyNetProvider`, `HtmlDocument::from_html` construction). Depends on no UI crate (`kaap-ui`, `dioxus`, `dioxus-native`, `blitz-shell`).
+- `kaap-ui`: typed theme tokens (dark, light, system), stylesheet, icons and presentation components in **Dioxus Native** (Blitz engine, Vello rendering). The components receive values and emit callbacks, with no access to storage, to the keyring or to the network. Blitz limits and workarounds: [ADR-0014](../adr/0014-ui-components-theme-and-blitz-limits.md). The inbox screen (`kaap_ui::inbox`) receives view models and emits actions; `check-arch` forbids `kaap-ui` any dependency on the ports, the storage, the keyring or IMAP.
+- `apps/kaap-desktop`: desktop composition root. Its library opens the encrypted profile, runs the jobs (local reads, synchronization, loading of messages) on the Tokio runtime, holds the state of the window in two synchronous transitions (`begin`, `finish`) and launches the window with a network lock and a link interceptor ([ADR-0015](../adr/0015-inbox-screen-wiring-and-mail-isolation.md)).
+- `apps/kaap-cli`: developer CLI assembling `kaap-core`, `kaap-store`, `kaap-secrets` and `kaap-provider-imap` (zero UI dependency) for the verified addition of an IMAP account, incremental synchronization, offline reading and the recovery code (`recovery create`, `recovery restore`).
+- `apps/mobile`: placeholder for the future Android and iOS targets (v0.4).
+- `backend/relay`: placeholder for the optional notification relay with no storage of mail bodies (v0.6).
+- Future crates planned by the roadmap: provider adapters (`kaap-provider-gmail` in v0.2, `kaap-provider-graph` in v0.3), inbound adapter `kaap-mcp` (v0.5) and future local AI crate `kaap-ai` (status: planned, see [ADR-0010](../adr/0010-optional-local-ai.md)).
 
 ```mermaid
 flowchart TD
     DESKTOP["apps/kaap-desktop"]
-    CLI["apps/kaap-cli (CLI développeur IMAP)"]
+    CLI["apps/kaap-cli (IMAP developer CLI)"]
     MOBILE["apps/mobile (placeholder v0.4)"]
     UI["kaap-ui (Dioxus Native / Blitz + Vello)"]
-    RENDER["kaap-render (Pipeline mail HTML sans UI)"]
+    RENDER["kaap-render (HTML mail pipeline without UI)"]
 
-    subgraph Core["Noyau métier et ports"]
+    subgraph Core["Business kernel and ports"]
         CORE["kaap-core (Services & Ports)"]
-        PROV["kaap-provider (Traits fournisseurs)"]
-        DOM["kaap-domain (Modèle pur, zéro I/O)"]
+        PROV["kaap-provider (Provider traits)"]
+        DOM["kaap-domain (Pure model, zero I/O)"]
         CORE --> PROV
         CORE --> DOM
         PROV --> DOM
     end
 
     STORE["kaap-store (SQLite + FTS5 + SQLCipher)"]
-    SECRETS["kaap-secrets (Trousseau OS / Coffre v0.2)"]
+    SECRETS["kaap-secrets (OS keyring / Vault v0.2)"]
     IMAP["kaap-provider-imap (async-imap + rustls)"]
 
     DESKTOP --> UI
@@ -65,26 +65,26 @@ flowchart TD
     SECRETS --> DOM
 ```
 
-Voir aussi [DEPENDENCIES.md](DEPENDENCIES.md) pour la matrice exacte des versions et licences retenues.
+See also [DEPENDENCIES.md](DEPENDENCIES.md) for the exact matrix of the versions and licenses adopted.
 
-## Les ports (traits) du cœur
+## The ports (traits) of the core
 
-Les frontières entre `kaap-core` et les adaptateurs sortants s'appuient sur les traits suivants :
+The boundaries between `kaap-core` and the outbound adapters rely on the following traits:
 
-1. **Port de stockage principal (`MailStore`)** : persistance transactionnelle des comptes (`Account`), dossiers (`Folder`), résumés de messages paginés (`MessageSummary`), MIME brut (`Vec<u8>`) et curseurs de synchronisation (`SyncCursor`).
-2. **Port de file d'actions hors ligne (`OutboxStore`)** : gestion durable de la file `pending_actions` via `enqueue(PendingAction)`, `next_due(now)`, `mark_done`, `mark_failed`, `mark_paused_auth` et `reschedule(id, next_attempt_at)` pour piloter le service `OutboxService`.
-3. **Port d'indexation et de recherche (`SearchIndex`)** : recherche plein texte locale par compte (`search(account_id, query, limit) -> Vec<MessageId>`), découpée du stockage relationnel pour isoler les requêtes FTS5.
-4. **Port d'horloge (`Clock`)** : fourniture déterministe de l'instant courant (`now() -> Timestamp` en millisecondes Unix UTC) afin de tester sans délai ni aléa les politiques de backoff exponentiel de `OutboxService`.
-5. **Port fournisseur (`ProviderAdapter` dans `kaap-provider`)** : capacités du protocole, vérification d'authentification (`verify_auth`), listage des dossiers (`list_folders`), synchronisation incrémentale (`sync_incremental`), téléchargement du MIME brut à la demande (`fetch_message_raw`), soumission d'un message sortant (`send_message`) et application de mutations (`apply_mutation`).
-6. **Port secrets (`SecretStore`)** : lecture, écriture et suppression d'un secret identifié par un compte et un type de jeton, sans jamais exposer le secret dans le stockage SQLite.
+1. **Main storage port (`MailStore`)**: transactional persistence of accounts (`Account`), folders (`Folder`), paginated message summaries (`MessageSummary`), raw MIME (`Vec<u8>`) and synchronization cursors (`SyncCursor`).
+2. **Offline action queue port (`OutboxStore`)**: durable management of the `pending_actions` queue through `enqueue(PendingAction)`, `next_due(now)`, `mark_done`, `mark_failed`, `mark_paused_auth` and `reschedule(id, next_attempt_at)` to drive the `OutboxService` service.
+3. **Indexing and search port (`SearchIndex`)**: local full-text search per account (`search(account_id, query, limit) -> Vec<MessageId>`), split from the relational storage to isolate the FTS5 queries.
+4. **Clock port (`Clock`)**: deterministic supply of the current instant (`now() -> Timestamp` in Unix UTC milliseconds) in order to test without delay or randomness the exponential backoff policies of `OutboxService`.
+5. **Provider port (`ProviderAdapter` in `kaap-provider`)**: capabilities of the protocol, authentication check (`verify_auth`), listing of folders (`list_folders`), incremental synchronization (`sync_incremental`), on-demand download of the raw MIME (`fetch_message_raw`), submission of an outgoing message (`send_message`) and application of mutations (`apply_mutation`).
+6. **Secrets port (`SecretStore`)**: reading, writing and deletion of a secret identified by an account and a token type, without ever exposing the secret in the SQLite storage.
 
-Les adaptateurs fournissent l'implémentation concrète de ces traits. Pour les tests unitaires et d'intégration du cœur, des doublures de test en mémoire peuvent implémenter ces traits uniquement dans les modules `#[cfg(test)]`, sans jamais simuler du réseau en production. L'outil `xtask` (`cargo run -p xtask -- check-arch`) vérifie automatiquement via `cargo_metadata` que `kaap-domain` n'importe aucune dépendance I/O/UI, que `kaap-core` et `kaap-provider` restent isolés de `kaap-provider-imap` et des crates réseau/TLS, que `kaap-provider-imap` reste indépendant du stockage/trousseau/UI et que `kaap-render` ne dépend d'aucun crate UI.
+The adapters provide the concrete implementation of these traits. For the unit and integration tests of the core, in-memory test doubles can implement these traits only in the `#[cfg(test)]` modules, without ever simulating network in production. The `xtask` tool (`cargo run -p xtask -- check-arch`) automatically checks through `cargo_metadata` that `kaap-domain` imports no I/O/UI dependency, that `kaap-core` and `kaap-provider` stay isolated from `kaap-provider-imap` and from the network/TLS crates, that `kaap-provider-imap` stays independent of the storage/keyring/UI and that `kaap-render` depends on no UI crate.
 
-## Flux principaux
+## Main flows
 
-### 1. Synchronisation entrante
+### 1. Inbound synchronization
 
-La synchronisation suit un modèle incrémental piloté par le curseur stocké localement (`UidValidity` / dernier `UID` pour IMAP, `historyId` pour Gmail, `deltaLink` pour Graph).
+Synchronization follows an incremental model driven by the locally stored cursor (`UidValidity` / last `UID` for IMAP, `historyId` for Gmail, `deltaLink` for Graph).
 
 ```mermaid
 sequenceDiagram
@@ -94,17 +94,17 @@ sequenceDiagram
     participant D as MailStore (kaap-store / SQLCipher)
     participant UI as kaap-ui (Dioxus Native)
 
-    A->>D: Lire le curseur de sync du compte
-    A->>S: Récupérer le jeton ou mot de passe
-    A->>P: Sync incrémentale depuis le curseur
-    P-->>A: Nouveaux messages, flags modifiés, suppressions, nouveau curseur
-    A->>D: Transaction atomique (maj messages + FTS5 + curseur)
-    A-->>UI: Événement de mise à jour des fils
+    A->>D: Read the sync cursor of the account
+    A->>S: Retrieve the token or password
+    A->>P: Incremental sync from the cursor
+    P-->>A: New messages, changed flags, deletions, new cursor
+    A->>D: Atomic transaction (update messages + FTS5 + cursor)
+    A-->>UI: Thread update event
 ```
 
-### 2. Envoi et mutations hors ligne
+### 2. Sending and offline mutations
 
-Toute action utilisateur passe d'abord par une écriture locale durable afin que l'interface réponde immédiatement même sans réseau.
+Every user action first goes through a durable local write so that the interface responds immediately even without network.
 
 ```mermaid
 sequenceDiagram
@@ -113,40 +113,40 @@ sequenceDiagram
     participant D as MailStore / Outbox
     participant P as ProviderAdapter
 
-    UI->>A: Demande d'envoi (ou archivage / lecture)
-    A->>D: Enregistrer brouillon + action dans pending_actions
-    A-->>UI: Confirmation locale immédiate (statut en attente)
-    Note over A,P: Dès qu'une connexion est disponible
-    A->>D: Lire la prochaine action en attente
-    A->>P: Exécuter l'envoi ou la mutation distante
-    alt Succès
-        P-->>A: Identifiant distant / confirmation
-        A->>D: Marquer l'action terminée et maj le message
-        A-->>UI: Statut synchronisé
-    else Erreur transitoire
-        P-->>A: Erreur réseau ou quota
-        A->>D: Planifier nouvelle tentative (backoff)
+    UI->>A: Send request (or archive / read)
+    A->>D: Save draft + action in pending_actions
+    A-->>UI: Immediate local confirmation (pending status)
+    Note over A,P: As soon as a connection is available
+    A->>D: Read the next pending action
+    A->>P: Run the send or the remote mutation
+    alt Success
+        P-->>A: Remote identifier / confirmation
+        A->>D: Mark the action done and update the message
+        A-->>UI: Synchronized status
+    else Transient error
+        P-->>A: Network or quota error
+        A->>D: Schedule a new attempt (backoff)
     end
 ```
 
-### 3. Lecture et recherche locale
+### 3. Reading and local search
 
-- **Lecture d'un message** : `kaap-desktop` charge le message brut depuis la base locale, ou le télécharge une fois puis le range. `kaap-render` le prépare hors du fil de l'interface (`prepare_eml_embedded` : `mail-parser`, résolution `cid:`, assainissement `ammonia` + `cssparser`, sans feuille de style, classe, identifiant ni adresse distante). `kaap-ui` insère ce fragment dans la zone de lecture. Les éléments distants ne sont demandés qu'après « Afficher les images », pour ce message seulement.
-- **Recherche locale** : la recherche ne dépend pas du serveur distant. `kaap-desktop` interroge le port `SearchIndex`, implémenté par `kaap-store` sur la table virtuelle FTS5 (expéditeur, objet, aperçu), chiffrée au repos via SQLCipher. Les listes filtrées et paginées passent par le port `MessageQuery`.
+- **Reading a message**: `kaap-desktop` loads the raw message from the local database, or downloads it once and then stores it. `kaap-render` prepares it off the interface thread (`prepare_eml_embedded`: `mail-parser`, `cid:` resolution, `ammonia` + `cssparser` sanitization, with no stylesheet, class, identifier or remote address). `kaap-ui` inserts this fragment into the reading area. Remote elements are only requested after "Afficher les images" (show images), for this message only.
+- **Local search**: the search does not depend on the remote server. `kaap-desktop` queries the `SearchIndex` port, implemented by `kaap-store` on the FTS5 virtual table (sender, subject, preview), encrypted at rest through SQLCipher. Filtered and paginated lists go through the `MessageQuery` port.
 
-## Modèle de threading et d'exécution Tokio
+## Tokio threading and execution model
 
-L'interface graphique Dioxus Native / Blitz s'exécute sur une boucle événementielle Winit sur le thread principal. Aucune opération bloquante (réseau, chiffrement lourd, SQLite) ne doit s'exécuter sur ce thread.
+The Dioxus Native / Blitz graphical interface runs on a Winit event loop on the main thread. No blocking operation (network, heavy encryption, SQLite) may run on this thread.
 
-- **Thread principal (UI)** : exécute le VirtualDOM Dioxus Native, la résolution de style/layout Blitz et le rendu Vello.
-- **Runtime Tokio multi-thread** : hébergé par le binaire d'application (`apps/kaap-desktop`), il exécute les tâches réseau (IMAP IDLE, clients HTTP/TLS, worker de la file sortante, rafraîchissement périodique).
-- **Opérations SQLite / SQLCipher** : les appels synchrones à `rusqlite` sont isolés sur un worker dédié via `tokio::task::spawn_blocking` pour éviter de bloquer les threads workers de Tokio et sérialiser proprement les écritures.
-- **Pont UI <-> Cœur** : la communication est asynchrone par messages typés via des canaux bornés `tokio::sync::mpsc` et réveil non bloquant de la boucle UI.
+- **Main thread (UI)**: runs the Dioxus Native VirtualDOM, the Blitz style/layout resolution and the Vello rendering.
+- **Multi-thread Tokio runtime**: hosted by the application binary (`apps/kaap-desktop`), it runs the network tasks (IMAP IDLE, HTTP/TLS clients, worker of the outgoing queue, periodic refresh).
+- **SQLite / SQLCipher operations**: the synchronous calls to `rusqlite` are isolated on a dedicated worker through `tokio::task::spawn_blocking` to avoid blocking the Tokio worker threads and to serialize writes cleanly.
+- **UI <-> Core bridge**: communication is asynchronous by typed messages through bounded `tokio::sync::mpsc` channels and non-blocking wake-up of the UI loop.
 
-## Gestion hors ligne et file d'actions en attente
+## Offline handling and pending action queue
 
-La file `pending_actions` garantit qu'aucune intention utilisateur n'est perdue lors d'une coupure réseau ou d'une fermeture de l'application :
+The `pending_actions` queue guarantees that no user intention is lost during a network outage or a closing of the application:
 
-- **Persistance avant exécution** : chaque envoi ou modification d'état est écrit dans SQLite avant toute tentative réseau.
-- **Idempotence et ordre** : chaque action porte un identifiant unique `UUIDv7` généré localement, un type, une charge utile sérialisée, un compteur de tentatives et une date d'éligibilité.
-- **Reprise sur erreur** : les erreurs réseau temporaires déclenchent un backoff exponentiel borné. Les erreurs d'authentification mettent l'action en pause et demandent une ré-authentification à l'utilisateur. Les erreurs permanentes passent l'action en état d'échec exploitable par l'utilisateur sans bloquer le reste de la file.
+- **Persistence before execution**: each send or state change is written to SQLite before any network attempt.
+- **Idempotence and order**: each action carries a unique `UUIDv7` identifier generated locally, a type, a serialized payload, an attempt counter and an eligibility date.
+- **Recovery on error**: temporary network errors trigger a bounded exponential backoff. Authentication errors pause the action and ask the user to re-authenticate. Permanent errors move the action to a failed state actionable by the user without blocking the rest of the queue.

@@ -1,58 +1,58 @@
-# Registre des décisions d'architecture (ADR)
+# Architecture decision register (ADR)
 
-Conformément aux règles du projet, toute décision structurante d'architecture ou de choix technologique est consignée ici sous la forme d'un ADR (Architecture Decision Record) au format MADR court.
+In accordance with the project rules, every structuring architecture decision or technology choice is recorded here as an ADR (Architecture Decision Record) in the short MADR format.
 
-## Index des ADR
+## ADR index
 
-| Numéro | Titre | Statut | Date |
+| Number | Title | Status | Date |
 |---|---|---|---|
-| [0001](0001-rust-core-language.md) | Rust comme langage cœur | Accepté | 2026-12-20 |
-| [0002](0002-dioxus-native-ui.md) | Dioxus Native (Blitz et Vello) comme interface utilisateur | Accepté | 2026-12-20 |
-| [0003](0003-tokio-async-runtime.md) | Tokio comme runtime asynchrone | Accepté | 2026-12-20 |
-| [0004](0004-sqlite-fts5-local-storage.md) | SQLite, FTS5 et SQLCipher pour le stockage local | Accepté | 2026-12-20 |
-| [0005](0005-hexagonal-architecture-provider-adapters.md) | Architecture hexagonale et adaptateurs fournisseurs séparés | Accepté | 2026-12-20 |
-| [0006](0006-os-keyring-secret-storage.md) | Stockage des secrets dans le trousseau OS (crate `keyring`) | Accepté | 2026-12-20 |
-| [0007](0007-optional-notification-relay.md) | Relais de notifications optionnel sans stockage des corps de mails | Proposé | 2026-12-20 |
-| [0008](0008-html-mail-rendering-pipeline.md) | Pipeline de rendu des emails HTML (`kaap-render`) | Accepté | 2026-12-20 |
-| [0009](0009-domain-model-and-ports.md) | Modèle du domaine et découpage des ports hexagonaux | Accepté | 2026-12-21 |
-| [0010](0010-optional-local-ai.md) | IA locale optionnelle avec `mistral.rs` | Proposé | 2026-12-21 |
-| [0011](0011-imap-adapter-and-dev-cli.md) | Adaptateur IMAP (`kaap-provider-imap`) et CLI développeur (`kaap-cli`) | Accepté | 2026-12-21 |
-| [0012](0012-account-security-model.md) | Modèle de sécurité des comptes et des accès (client et futur service) | Accepté | 2026-12-21 |
-| [0013](0013-offline-recovery-key-file.md) | Code de récupération hors ligne et format du fichier `recovery.key` | Accepté | 2026-12-28 |
-| [0014](0014-ui-components-theme-and-blitz-limits.md) | Composants d'interface, jetons de thème et limites de Blitz | Accepté | 2026-12-29 |
-| [0015](0015-inbox-screen-wiring-and-mail-isolation.md) | Écran de boîte de réception, liaison aux services et isolation du contenu des mails | Accepté | 2026-12-29 |
+| [0001](0001-rust-core-language.md) | Rust as the core language | Accepted | 2026-12-20 |
+| [0002](0002-dioxus-native-ui.md) | Dioxus Native (Blitz and Vello) as the user interface | Accepted | 2026-12-20 |
+| [0003](0003-tokio-async-runtime.md) | Tokio as the asynchronous runtime | Accepted | 2026-12-20 |
+| [0004](0004-sqlite-fts5-local-storage.md) | SQLite, FTS5 and SQLCipher for local storage | Accepted | 2026-12-20 |
+| [0005](0005-hexagonal-architecture-provider-adapters.md) | Hexagonal architecture and separate provider adapters | Accepted | 2026-12-20 |
+| [0006](0006-os-keyring-secret-storage.md) | Secret storage in the OS keyring (`keyring` crate) | Accepted | 2026-12-20 |
+| [0007](0007-optional-notification-relay.md) | Optional notification relay with no storage of mail bodies | Proposed | 2026-12-20 |
+| [0008](0008-html-mail-rendering-pipeline.md) | HTML email rendering pipeline (`kaap-render`) | Accepted | 2026-12-20 |
+| [0009](0009-domain-model-and-ports.md) | Domain model and split of the hexagonal ports | Accepted | 2026-12-21 |
+| [0010](0010-optional-local-ai.md) | Optional local AI with `mistral.rs` | Proposed | 2026-12-21 |
+| [0011](0011-imap-adapter-and-dev-cli.md) | IMAP adapter (`kaap-provider-imap`) and developer CLI (`kaap-cli`) | Accepted | 2026-12-21 |
+| [0012](0012-account-security-model.md) | Security model for accounts and access (client and future service) | Accepted | 2026-12-21 |
+| [0013](0013-offline-recovery-key-file.md) | Offline recovery code and format of the `recovery.key` file | Accepted | 2026-12-28 |
+| [0014](0014-ui-components-theme-and-blitz-limits.md) | Interface components, theme tokens and Blitz limits | Accepted | 2026-12-29 |
+| [0015](0015-inbox-screen-wiring-and-mail-isolation.md) | Inbox screen, wiring to the services and isolation of mail content | Accepted | 2026-12-29 |
 
-## Modèle MADR court
+## Short MADR template
 
 ```markdown
-# NNNN : Titre court de la décision
+# NNNN: Short title of the decision
 
-- **Statut** : Proposé | Accepté | Remplacé par ADR-XXXX | Rejeté
-- **Date** : YYYY-MM-DD
+- **Status**: Proposed | Accepted | Superseded by ADR-XXXX | Rejected
+- **Date**: YYYY-MM-DD
 
-## Contexte et problème
+## Context and problem
 
-Description concise du besoin, des contraintes techniques et de l'enjeu.
+Concise description of the need, the technical constraints and what is at stake.
 
-## Décision retenue
+## Decision
 
-Choix formulé clairement et périmètre d'application.
+Choice stated clearly and scope of application.
 
-## Alternatives envisagées
+## Alternatives considered
 
 ### Option A
-- **Avantages** : ...
-- **Inconvénients** : ...
+- **Pros**: ...
+- **Cons**: ...
 
 ### Option B
-- **Avantages** : ...
-- **Inconvénients** : ...
+- **Pros**: ...
+- **Cons**: ...
 
-## Conséquences
+## Consequences
 
-Impacts positifs, dettes acceptées et risques à surveiller.
+Positive impacts, accepted debts and risks to watch.
 
-## Critères de validation (si statut Proposé)
+## Validation criteria (if status is Proposed)
 
-Points à vérifier expérimentalement avant de passer au statut Accepté.
+Points to verify experimentally before moving to the Accepted status.
 ```

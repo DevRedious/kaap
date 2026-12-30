@@ -1,132 +1,132 @@
-# 0013 : Code de récupération hors ligne et format du fichier `recovery.key`
+# 0013: Offline recovery code and format of the `recovery.key` file
 
-- **Statut** : Accepté
-- **Date** : 2026-12-28
+- **Status**: Accepted
+- **Date**: 2026-12-28
 
-## Contexte et problème
+## Context and problem
 
-La clé maître SQLCipher d'un profil KAAP vit uniquement dans le trousseau du système ([ADR-0006](0006-os-keyring-secret-storage.md)). Si ce trousseau est perdu (réinstallation du système, profil utilisateur supprimé, trousseau réinitialisé), la base locale reste sur le disque mais devient indéchiffrable. KAAP refuse alors d'ouvrir ou de régénérer quoi que ce soit (`StoreError::MasterKeyMissing`).
+The SQLCipher master key of a KAAP profile lives only in the system keyring ([ADR-0006](0006-os-keyring-secret-storage.md)). If this keyring is lost (system reinstallation, deleted user profile, reset keyring), the local database stays on disk but becomes undecryptable. KAAP then refuses to open or regenerate anything (`StoreError::MasterKeyMissing`).
 
-L'[ADR-0012](0012-account-security-model.md) (règle A.2) pose le principe d'un code de récupération hors ligne, sans aucun serveur. Il reste à fixer le format du code, celui du fichier qui scelle la clé maître, les paramètres de dérivation et les garanties de la restauration.
+[ADR-0012](0012-account-security-model.md) (rule A.2) sets the principle of an offline recovery code, with no server at all. What remains is to fix the format of the code, that of the file that seals the master key, the derivation parameters and the guarantees of the restoration.
 
-## Décision retenue
+## Decision
 
-Le module `recovery` de `kaap-store` porte toute la logique. `kaap-cli` fournit le parcours en ligne de commande. L'écran correspondant dans `kaap-ui` reste à faire.
+The `recovery` module of `kaap-store` carries all the logic. `kaap-cli` provides the command-line flow. The corresponding screen in `kaap-ui` remains to be done.
 
-### Code de récupération
+### Recovery code
 
-- 160 bits tirés du générateur cryptographique (`rand::rng()`, c'est-à-dire `ThreadRng`, initialisé depuis le système).
-- Encodage Base32 Crockford : 32 caractères, affichés en 8 groupes de 4 séparés par des tirets.
-- Saisie tolérante : la casse, les espaces et les tirets sont ignorés, `O` est lu `0`, `I` et `L` sont lus `1`. Tout autre caractère hors alphabet, ou une longueur différente de 32, est refusé (`RecoveryError::InvalidCodeFormat`).
-- La forme canonique (32 caractères ASCII en majuscules) sert de mot de passe à la dérivation.
-- Le type `RecoveryCode` n'est pas clonable, son affichage `Debug` est masqué et sa mémoire est effacée à la libération. Le code n'apparaît dans aucune erreur ni aucun journal.
+- 160 bits drawn from the cryptographic generator (`rand::rng()`, that is `ThreadRng`, seeded from the system).
+- Crockford Base32 encoding: 32 characters, displayed as 8 groups of 4 separated by hyphens.
+- Tolerant input: case, spaces and hyphens are ignored, `O` is read as `0`, `I` and `L` are read as `1`. Any other character outside the alphabet, or a length different from 32, is refused (`RecoveryError::InvalidCodeFormat`).
+- The canonical form (32 uppercase ASCII characters) serves as the password for the derivation.
+- The `RecoveryCode` type is not clonable, its `Debug` display is masked and its memory is erased on release. The code appears in no error and no log.
 
-### Dérivation et chiffrement
+### Derivation and encryption
 
-- Dérivation : `Argon2id` version 1.3, 64 Mio de mémoire, 3 passes, parallélisme 1, sel aléatoire de 16 octets, clé de 32 octets. Elle s'exécute dans `tokio::task::spawn_blocking`.
-- Chiffrement de la clé maître : `XChaCha20-Poly1305`, nonce aléatoire de 24 octets, tout l'en-tête passé en données associées (AAD).
-- La clé maître est la valeur binaire de 32 octets. Le trousseau la conserve en hexadécimal minuscule (64 caractères) : seule cette forme, celle que KAAP génère, est acceptée (`RecoveryError::UnsupportedMasterKey` sinon).
-- La clé dérivée et la clé maître sont tenues dans des tampons effacés à la libération.
+- Derivation: `Argon2id` version 1.3, 64 MiB of memory, 3 passes, parallelism 1, random 16-byte salt, 32-byte key. It runs in `tokio::task::spawn_blocking`.
+- The master key is encrypted with `XChaCha20-Poly1305`: random 24-byte nonce, the whole header passed as associated data (AAD).
+- The master key is the 32-byte binary value. The keyring keeps it in lowercase hexadecimal (64 characters): only this form, the one KAAP generates, is accepted (`RecoveryError::UnsupportedMasterKey` otherwise).
+- The derived key and the master key are held in buffers erased on release.
 
-### Format du fichier `recovery.key`
+### Format of the `recovery.key` file
 
-Le fichier est placé à côté de la base (`kaap.db`). Il fait exactement 112 octets. Les entiers sont en petit-boutiste.
+The file is placed next to the database (`kaap.db`). It is exactly 112 bytes. Integers are little-endian.
 
-| Décalage | Taille | Champ |
+| Offset | Size | Field |
 |---|---|---|
-| 0 | 8 | identifiant `KAAPRKEY` |
-| 8 | 1 | version du format (`1`) |
-| 9 | 1 | identifiant de dérivation (`1` : Argon2id v1.3) |
-| 10 | 1 | identifiant de chiffrement (`1` : XChaCha20-Poly1305) |
-| 11 | 1 | réservé (`0`) |
-| 12 | 4 | mémoire Argon2id en Kio |
-| 16 | 4 | nombre de passes Argon2id |
-| 20 | 4 | parallélisme Argon2id |
-| 24 | 16 | sel |
+| 0 | 8 | identifier `KAAPRKEY` |
+| 8 | 1 | format version (`1`) |
+| 9 | 1 | derivation identifier (`1`: Argon2id v1.3) |
+| 10 | 1 | encryption identifier (`1`: XChaCha20-Poly1305) |
+| 11 | 1 | reserved (`0`) |
+| 12 | 4 | Argon2id memory in KiB |
+| 16 | 4 | number of Argon2id passes |
+| 20 | 4 | Argon2id parallelism |
+| 24 | 16 | salt |
 | 40 | 24 | nonce |
-| 64 | 32 | clé maître chiffrée |
-| 96 | 16 | étiquette d'authentification Poly1305 |
+| 64 | 32 | encrypted master key |
+| 96 | 16 | Poly1305 authentication tag |
 
-Les 64 premiers octets forment l'en-tête authentifié.
+The first 64 bytes form the authenticated header.
 
-### Lecture défensive
+### Defensive reading
 
-Avant toute dérivation et sans aucune allocation dépendant du contenu, la lecture refuse :
+Before any derivation and without any allocation depending on the content, the reading refuses:
 
-- une taille de fichier différente de 112 octets (`MalformedFile`), vérifiée sur les métadonnées puis à la lecture, dans un tampon fixe ;
-- un identifiant, un algorithme ou un octet réservé inattendu (`MalformedFile`) ;
-- une version inconnue (`UnsupportedVersion`) ;
-- des paramètres Argon2id hors bornes (`ParamsOutOfBounds`) : mémoire de 8 Mio à 1 Gio, 1 à 16 passes, parallélisme de 1 à 8.
+- a file size different from 112 bytes (`MalformedFile`), checked on the metadata and then at reading, in a fixed buffer;
+- an unexpected identifier, algorithm or reserved byte (`MalformedFile`);
+- an unknown version (`UnsupportedVersion`);
+- Argon2id parameters out of bounds (`ParamsOutOfBounds`): memory from 8 MiB to 1 GiB, 1 to 16 passes, parallelism from 1 to 8.
 
-Un mauvais code et un fichier altéré (paramètres modifiés dans les bornes, sel, nonce, données chiffrées ou étiquette) donnent la même erreur, `InvalidCodeOrFile`.
+A wrong code and an altered file (parameters modified within the bounds, salt, nonce, encrypted data or tag) give the same error, `InvalidCodeOrFile`.
 
-### Écriture
+### Writing
 
-Écriture atomique : fichier temporaire créé dans le même dossier, `fsync`, renommage, puis `fsync` du dossier sous Unix. Le fichier est créé avec les permissions `0600` sous Unix. Sous Windows, il hérite des droits du dossier de profil de l'utilisateur.
+Atomic write: temporary file created in the same folder, `fsync`, rename, then `fsync` of the folder on Unix. The file is created with `0600` permissions on Unix. On Windows, it inherits the rights of the user's profile folder.
 
-La création exige un profil existant dont la clé maître est dans le trousseau et ouvre réellement la base. Si `recovery.key` existe déjà, le remplacement doit être demandé explicitement (`--replace`).
+Creation requires an existing profile whose master key is in the keyring and actually opens the database. If `recovery.key` already exists, the replacement must be requested explicitly (`--replace`).
 
-### Restauration
+### Restoration
 
-La restauration n'est possible que si la base et `recovery.key` existent et que la clé maître est absente du trousseau. Une clé présente n'est jamais écrasée (`MasterKeyPresent`).
+Restoration is only possible if the database and `recovery.key` exist and the master key is absent from the keyring. A present key is never overwritten (`MasterKeyPresent`).
 
-La clé déchiffrée n'est écrite dans le trousseau qu'après avoir ouvert la base en lecture seule et y avoir trouvé le schéma KAAP (`PRAGMA user_version` et table `accounts`). Cette vérification écarte un fichier `recovery.key` venant d'un autre profil (`KeyDoesNotOpenDatabase`) et un fichier de base vide, qui accepterait n'importe quelle clé. Une connexion en lecture seule ne crée jamais de base. En cas d'échec, ni le trousseau ni les fichiers ne sont modifiés.
+The decrypted key is written to the keyring only after opening the database read-only and finding the KAAP schema in it (`PRAGMA user_version` and `accounts` table). This check rules out a `recovery.key` file coming from another profile (`KeyDoesNotOpenDatabase`) and an empty database file, which would accept any key. A read-only connection never creates a database. On failure, neither the keyring nor the files are modified.
 
-### Parcours dans `kaap-cli`
+### Flow in `kaap-cli`
 
-- `kaap-cli recovery create [--replace]` : affiche le code une seule fois, demande de ressaisir deux groupes tirés au hasard (trois essais par groupe), puis écrit `recovery.key` seulement après cette confirmation. Une fois le fichier écrit, la commande conseille d'effacer l'écran et l'historique du terminal, où le code reste visible.
-- `kaap-cli recovery restore` : le code est saisi de façon masquée, jamais en argument de commande.
-- `kaap-cli account add` propose le même parcours après l'ajout du premier compte d'un profil. En cas de refus ou d'abandon, le profil reste utilisable et un avertissement indique la commande à lancer plus tard.
-- Le code n'est jamais affiché si l'entrée ou la sortie standard n'est pas un terminal.
+- `kaap-cli recovery create [--replace]`: displays the code only once, asks to retype two groups drawn at random (three attempts per group), then writes `recovery.key` only after this confirmation. Once the file is written, the command advises clearing the screen and the terminal history, where the code stays visible.
+- `kaap-cli recovery restore`: the code is entered masked, never as a command argument.
+- `kaap-cli account add` offers the same flow after the first account of a profile is added. In case of refusal or abandonment, the profile stays usable and a warning indicates the command to run later.
+- The code is never displayed if standard input or output is not a terminal.
 
-### Ancien fichier `recovery.key` resté à côté d'une nouvelle base
+### Old `recovery.key` file left next to a new database
 
-Le fichier et la base ne fonctionnent qu'en paire. Si l'utilisateur déplace ou supprime une base dont la clé est perdue, puis crée un nouveau profil au même endroit, l'ancien `recovery.key` peut rester sur place : il ne correspond pas à la nouvelle base, mais il reste le seul moyen de rouvrir l'ancienne.
+The file and the database only work as a pair. If the user moves or deletes a database whose key is lost, then creates a new profile at the same place, the old `recovery.key` can stay in place: it does not match the new database, but it remains the only way to reopen the old one.
 
-KAAP ne peut pas savoir à quelle base appartient un fichier sans le code. Il ne supprime et ne remplace donc jamais ce fichier de lui-même :
+KAAP cannot know which database a file belongs to without the code. It therefore never deletes or replaces this file on its own:
 
-- le message de `MasterKeyMissing` conseille de déplacer la base avec son `recovery.key`, et de déplacer plutôt que de supprimer ;
-- après l'ajout du premier compte, si un `recovery.key` est déjà présent, `kaap-cli account add` ne propose pas de nouveau code et n'écrit rien. Il affiche un avertissement : le fichier peut venir d'une ancienne base, il faut le ranger avec elle, puis lancer `kaap-cli recovery create` ;
-- sans `--replace`, `recovery create` refuse d'écrire et prévient que le remplacement rendrait l'ancienne base irrécupérable si le fichier lui appartenait ;
-- une restauration tentée avec cet ancien fichier échoue sans rien modifier (`KeyDoesNotOpenDatabase`), puisque la clé déchiffrée n'ouvre pas la nouvelle base.
+- the `MasterKeyMissing` message advises moving the database with its `recovery.key`, and moving rather than deleting;
+- after the first account is added, if a `recovery.key` is already present, `kaap-cli account add` does not offer a new code and writes nothing. It displays a warning: the file may come from an old database, it must be put away with it, then `kaap-cli recovery create` must be run;
+- without `--replace`, `recovery create` refuses to write and warns that the replacement would make the old database unrecoverable if the file belonged to it;
+- a restoration attempted with this old file fails without modifying anything (`KeyDoesNotOpenDatabase`), since the decrypted key does not open the new database.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Phrase mnémonique de type BIP39
-- **Avantages** : mots plus faciles à recopier et à relire qu'une suite de caractères, somme de contrôle intégrée.
-- **Inconvénients** : liste de 2048 mots à embarquer et à maintenir, en anglais par défaut, pour un gain faible sur un code de 32 caractères saisi une fois. Le Base32 Crockford évite déjà les confusions courantes (`O` et `0`, `I`, `L` et `1`).
+### BIP39-style mnemonic phrase
+- **Pros**: words easier to copy and reread than a string of characters, built-in checksum.
+- **Cons**: list of 2048 words to embed and maintain, in English by default, for a small gain on a 32-character code typed once. Crockford Base32 already avoids the common confusions (`O` and `0`, `I`, `L` and `1`).
 
-### Chiffrer directement avec le code, sans dérivation coûteuse
-- **Avantages** : plus simple, restauration instantanée, 160 bits d'entropie suffisent en théorie.
-- **Inconvénients** : aucune marge si le format du code évolue un jour vers une saisie plus courte, et incohérence avec le coffre local de l'[ADR-0006](0006-os-keyring-secret-storage.md), qui repose sur `Argon2id`. Le coût (64 Mio et quelques instants de calcul) n'est payé qu'à la création et à la restauration.
+### Encrypt directly with the code, without a costly derivation
+- **Pros**: simpler, instant restoration, 160 bits of entropy are enough in theory.
+- **Cons**: no margin if the format of the code one day evolves toward a shorter input, and inconsistency with the local vault of [ADR-0006](0006-os-keyring-secret-storage.md), which relies on `Argon2id`. The cost (64 MiB and a few moments of computation) is only paid at creation and at restoration.
 
-### `scrypt` ou `PBKDF2` pour la dérivation
-- **Avantages** : algorithmes anciens et très répandus.
-- **Inconvénients** : `PBKDF2` ne résiste pas aux attaques sur GPU, `scrypt` est moins souple à paramétrer. `Argon2id` est la recommandation actuelle et la crate RustCrypto `argon2` reste en Rust pur.
+### `scrypt` or `PBKDF2` for the derivation
+- **Pros**: old and very widespread algorithms.
+- **Cons**: `PBKDF2` does not resist GPU attacks, `scrypt` is less flexible to parameterize. `Argon2id` is the current recommendation and the RustCrypto `argon2` crate stays in pure Rust.
 
-### Stocker la clé scellée dans la base ou dans le trousseau
-- **Avantages** : un fichier de moins à gérer.
-- **Inconvénients** : dans la base, la clé scellée ne serait lisible qu'avec la clé qu'elle doit rendre. Dans le trousseau, elle disparaîtrait avec lui, ce qui est précisément le cas à couvrir.
+### Store the sealed key in the database or in the keyring
+- **Pros**: one less file to manage.
+- **Cons**: in the database, the sealed key would only be readable with the key it is supposed to give back. In the keyring, it would disappear with it, which is precisely the case to cover.
 
-### Format extensible (JSON, CBOR, champs de longueur variable)
-- **Avantages** : évolutions sans nouvelle version de format.
-- **Inconvénients** : surface d'analyse plus large sur un fichier que l'attaquant peut forger. Un format de taille fixe se valide entièrement avant toute allocation, et l'octet de version suffit pour évoluer.
+### Extensible format (JSON, CBOR, variable-length fields)
+- **Pros**: evolutions without a new format version.
+- **Cons**: wider parsing surface on a file that the attacker can forge. A fixed-size format is validated entirely before any allocation, and the version byte is enough to evolve.
 
-### Lier le fichier à sa base par un identifiant en clair
-- **Avantages** : KAAP pourrait détecter sans le code qu'un `recovery.key` appartient à une autre base, et le dire avec certitude.
-- **Inconvénients** : il faudrait un identifiant lisible sans la clé, donc stocké hors de la base chiffrée, dans un fichier de plus à garder cohérent. L'avertissement systématique et le refus d'écraser couvrent le risque sans changer le format.
+### Bind the file to its database by a cleartext identifier
+- **Pros**: KAAP could detect without the code that a `recovery.key` belongs to another database, and say so with certainty.
+- **Cons**: it would take an identifier readable without the key, therefore stored outside the encrypted database, in one more file to keep consistent. The systematic warning and the refusal to overwrite cover the risk without changing the format.
 
-### Faire tourner la clé maître à chaque `--replace`
-- **Avantages** : une ancienne copie de `recovery.key` deviendrait inutile.
-- **Inconvénients** : il faudrait rechiffrer toute la base (`PRAGMA rekey`), opération longue et risquée en cas d'interruption. Reporté : la limite est documentée dans le modèle de menaces.
+### Rotate the master key at each `--replace`
+- **Pros**: an old copy of `recovery.key` would become useless.
+- **Cons**: the whole database would have to be re-encrypted (`PRAGMA rekey`), a long operation that is risky if interrupted. Postponed: the limit is documented in the threat model.
 
-## Conséquences
+## Consequences
 
-- La perte du trousseau n'entraîne plus la perte des données locales, sans qu'aucun serveur ne détienne de clé.
-- Quiconque détient à la fois le code, `recovery.key` et la base peut la déchiffrer. Le code doit être conservé hors de l'appareil.
-- Remplacer `recovery.key` n'invalide pas ses anciennes copies : avec l'ancien code, une ancienne copie ouvre toujours la base tant que la clé maître n'a pas changé (voir [THREAT_MODEL.md](../security/THREAT_MODEL.md), menace 8).
-- Chaque création ou restauration mobilise 64 Mio de mémoire le temps de la dérivation.
-- Deux dépendances RustCrypto s'ajoutent à `kaap-store` : `argon2` et `chacha20poly1305` (voir [DEPENDENCIES.md](../architecture/DEPENDENCIES.md)).
-- Un ancien `recovery.key` n'est jamais supprimé ni remplacé automatiquement. C'est à l'utilisateur de le ranger avec la base à laquelle il appartient.
-- Le code reste visible dans le terminal après la création. KAAP conseille d'effacer l'écran et l'historique, sans pouvoir le garantir.
-- Restent à faire : l'écran de création et de restauration dans `kaap-ui` ([#16](https://github.com/DevRedious/kaap/issues/16)) et, si le besoin se confirme, la rotation de la clé maître.
+- Losing the keyring no longer entails losing the local data, without any server holding a key.
+- Whoever holds at once the code, `recovery.key` and the database can decrypt it. The code must be kept off the device.
+- Replacing `recovery.key` does not invalidate its old copies: with the old code, an old copy still opens the database as long as the master key has not changed (see [THREAT_MODEL.md](../security/THREAT_MODEL.md), threat 8).
+- Each creation or restoration uses 64 MiB of memory for the duration of the derivation.
+- Two RustCrypto dependencies are added to `kaap-store`: `argon2` and `chacha20poly1305` (see [DEPENDENCIES.md](../architecture/DEPENDENCIES.md)).
+- An old `recovery.key` is never deleted or replaced automatically. It is up to the user to put it away with the database it belongs to.
+- The code stays visible in the terminal after creation. KAAP advises clearing the screen and the history, without being able to guarantee it.
+- Remaining to be done: the creation and restoration screen in `kaap-ui` ([#16](https://github.com/DevRedious/kaap/issues/16)) and, if the need is confirmed, the rotation of the master key.

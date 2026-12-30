@@ -1,28 +1,28 @@
-# 0003 : Tokio comme runtime asynchrone
+# 0003: Tokio as the asynchronous runtime
 
-- **Statut** : Accepté
-- **Date** : 2026-12-20
+- **Status**: Accepted
+- **Date**: 2026-12-20
 
-## Contexte et problème
+## Context and problem
 
-Un client mail gère simultanément des connexions réseau persistantes (IMAP IDLE), des appels HTTP/REST (Gmail API, Microsoft Graph, OAuth), des délais d'expiration, du backoff sur erreur et des canaux de communication avec l'interface graphique.
+A mail client simultaneously handles persistent network connections (IMAP IDLE), HTTP/REST calls (Gmail API, Microsoft Graph, OAuth), timeouts, backoff on error and communication channels with the graphical interface.
 
-## Décision retenue
+## Decision
 
-Adopter **Tokio** comme runtime asynchrone unique pour les tâches I/O et l'orchestration concurrente dans les binaires et adaptateurs asynchrones, tout en gardant `kaap-domain` synchrone et indépendant du runtime.
+Adopt **Tokio** as the single asynchronous runtime for I/O tasks and concurrent orchestration in the asynchronous binaries and adapters, while keeping `kaap-domain` synchronous and independent of the runtime.
 
-## Alternatives envisagées
+## Alternatives considered
 
 ### smol / async-std
-- **Avantages** : empreinte plus légère pour `smol`, API simple et modulaire.
-- **Inconvénients** : `async-std` est pratiquement à l'arrêt et délaissé par l'écosystème ; avec `smol`, la majorité des crates TLS/HTTP/IMAP/MCP modernes (`reqwest`, `hyper`, `async-imap`, SDK MCP) ciblent Tokio par défaut, ce qui obligerait à multiplier les ponts de compatibilité.
+- **Pros**: lighter footprint for `smol`, simple and modular API.
+- **Cons**: `async-std` is practically at a standstill and abandoned by the ecosystem; with `smol`, the majority of modern TLS/HTTP/IMAP/MCP crates (`reqwest`, `hyper`, `async-imap`, MCP SDK) target Tokio by default, which would force a multiplication of compatibility bridges.
 
-### Threads OS purs et I/O bloquante
-- **Avantages** : modèle mental simple, pas de coloration `async`/`sync`, traces d'exécution directes.
-- **Inconvénients** : consommation de threads plus élevée avec plusieurs comptes en IMAP IDLE, annulation coopérative et gestion fine des timeouts/selects plus pénibles, incompatibilité avec de nombreuses bibliothèques réseau Rust modernes uniquement asynchrones.
+### Pure OS threads and blocking I/O
+- **Pros**: simple mental model, no `async`/`sync` coloring, direct execution traces.
+- **Cons**: higher thread consumption with several accounts in IMAP IDLE, cooperative cancellation and fine-grained handling of timeouts/selects more painful, incompatibility with many modern Rust networking libraries that are asynchronous only.
 
-## Conséquences
+## Consequences
 
-- Accès direct à l'écosystème standard Rust pour HTTP, TLS, IMAP et MCP, ainsi qu'à des primitives éprouvées (`mpsc`, `watch`, `select!`, `CancellationToken`).
-- Les appels bloquants (SQLite, trousseau OS, parseurs lourds) doivent impérativement être déportés via `spawn_blocking` ou un worker dédié pour ne pas bloquer l'exécuteur.
-- `kaap-domain` reste synchrone et pur pour faciliter les tests unitaires sans runtime.
+- Direct access to the standard Rust ecosystem for HTTP, TLS, IMAP and MCP, as well as to proven primitives (`mpsc`, `watch`, `select!`, `CancellationToken`).
+- Blocking calls (SQLite, OS keyring, heavy parsers) must imperatively be offloaded through `spawn_blocking` or a dedicated worker so as not to block the executor.
+- `kaap-domain` stays synchronous and pure to make unit tests easier without a runtime.

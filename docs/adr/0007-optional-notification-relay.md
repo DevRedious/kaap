@@ -1,35 +1,35 @@
-# 0007 : Relais de notifications optionnel sans stockage des corps de mails
+# 0007: Optional notification relay with no storage of mail bodies
 
-- **Statut** : Proposé
-- **Date** : 2026-12-20
+- **Status**: Proposed
+- **Date**: 2026-12-20
 
-## Contexte et problème
+## Context and problem
 
-Sur desktop, le client peut maintenir une connexion IMAP IDLE ou des vérifications périodiques sans impact majeur sur l'autonomie. Sur mobile (v0.4), maintenir des connexions persistantes en arrière-plan est restreint par Android et iOS (Doze, limitation des tâches de fond) et consomme de la batterie. En parallèle, KAAP refuse de devenir un service cloud hébergeant les boîtes mail des utilisateurs.
+On desktop, the client can maintain an IMAP IDLE connection or periodic checks with no major impact on battery life. On mobile (v0.4), maintaining persistent connections in the background is restricted by Android and iOS (Doze, background task limits) and consumes battery. In parallel, KAAP refuses to become a cloud service hosting the users' mailboxes.
 
-## Décision retenue
+## Decision
 
-Maintenir ce mécanisme **optionnel** et le reporter à la **v0.6**. En **v0.4**, la déclinaison mobile utilise exclusivement une **synchronisation périodique locale** gérée par les tâches de fond du système mobile, sans serveur relais.
+Keep this mechanism **optional** and postpone it to **v0.6**. In **v0.4**, the mobile version exclusively uses **local periodic synchronization** managed by the background tasks of the mobile system, with no relay server.
 
-À partir de la v0.6, le relais de notifications optionnel (`backend/`) pourra déclencher uniquement des notifications push de réveil vers l'appareil, sans **jamais stocker les corps de messages, pièces jointes ni index de boîte mail**. Lorsqu'une notification arrive, l'application mobile se réveille et interroge directement le fournisseur de messagerie.
+From v0.6 onwards, the optional notification relay (`backend/`) will only be able to trigger wake-up push notifications to the device, without **ever storing message bodies, attachments or mailbox indexes**. When a notification arrives, the mobile application wakes up and queries the mail provider directly.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Réveil périodique local uniquement sur mobile (retenue pour v0.4)
-- **Avantages** : architecture 100 % autonome sans serveur à opérer ni à auto-héberger, surface de confidentialité minimale, livraison de la v0.4 mobile non bloquée par l'exploitation d'un backend.
-- **Inconvénients** : notifications potentiellement différées de plusieurs minutes sur iOS et Android sous restrictions d'économie d'énergie.
+### Local periodic wake-up only on mobile (chosen for v0.4)
+- **Pros**: 100% autonomous architecture with no server to operate or self-host, minimal privacy surface, delivery of the mobile v0.4 not blocked by the operation of a backend.
+- **Cons**: notifications potentially delayed by several minutes on iOS and Android under power-saving restrictions.
 
-### Relais complet avec miroir chiffré des messages côté backend (rejetée)
-- **Avantages** : notifications instantanées riches avec aperçu complet et recherche cloud possible.
-- **Inconvénients** : contredit frontalement les principes local-first et vie privée de KAAP ; impose la garde de jetons OAuth à long terme sur un serveur central, augmentant fortement le risque de sécurité, la responsabilité légale et les coûts d'hébergement.
+### Full relay with an encrypted mirror of the messages on the backend side (rejected)
+- **Pros**: rich instant notifications with full preview and cloud search possible.
+- **Cons**: head-on contradiction with the local-first and privacy principles of KAAP; requires keeping long-term OAuth tokens on a central server, strongly increasing the security risk, the legal liability and the hosting costs.
 
-## Conséquences
+## Consequences
 
-- Le client desktop (v0.1 à v0.3) et le premier client mobile (v0.4) fonctionnent intégralement sans aucun backend relais.
-- À partir de la v0.6, l'utilisateur choisira explicitement entre synchronisation périodique autonome et activation du relais optionnel (auto-hébergeable).
+- The desktop client (v0.1 to v0.3) and the first mobile client (v0.4) work entirely without any relay backend.
+- From v0.6 onwards, the user will explicitly choose between autonomous periodic synchronization and enabling the optional (self-hostable) relay.
 
-## Critères de validation (avant passage en v0.6)
+## Validation criteria (before moving to v0.6)
 
-1. **Modèle d'abonnement push fournisseur** : vérifier comment recevoir des signaux sans stocker de secrets complets (ex. webhooks Gmail Pub/Sub ou Microsoft Graph vers un relais auto-hébergeable).
-2. **Contraintes iOS / Android** : valider le réveil silencieux (`content-available` / FCM data messages) pour récupérer l'en-tête localement avant d'afficher la notification.
-3. **Mode dégradé** : garantir que la désactivation totale du relais n'affecte jamais la réception ni la synchronisation des messages à l'ouverture de l'app.
+1. **Provider push subscription model**: check how to receive signals without storing full secrets (e.g. Gmail Pub/Sub or Microsoft Graph webhooks to a self-hostable relay).
+2. **iOS / Android constraints**: validate the silent wake-up (`content-available` / FCM data messages) to fetch the header locally before displaying the notification.
+3. **Degraded mode**: guarantee that fully disabling the relay never affects the reception or the synchronization of messages when the app is opened.

@@ -1,8 +1,8 @@
-# Brouillon de signalement pour Blitz : contenu de page écrit dans le terminal
+# Draft report for Blitz: page content written to the terminal
 
-Brouillon non publié. Dépôt visé : `DioxusLabs/blitz`. Le texte à envoyer est en anglais, ci-dessous. Voir l'[ADR-0015](../adr/0015-inbox-screen-wiring-and-mail-isolation.md).
+Unpublished draft. Target repository: `DioxusLabs/blitz`. The text to send is in English, below. See [ADR-0015](../adr/0015-inbox-screen-wiring-and-mail-isolation.md).
 
-À vérifier avant d'envoyer : que le défaut existe encore sur la branche principale de Blitz, et qu'aucun signalement équivalent n'est ouvert.
+To check before sending: that the defect still exists on the main branch of Blitz, and that no equivalent report is open.
 
 ---
 

@@ -1,82 +1,82 @@
-# Spike technique : rendu des emails HTML avec Blitz
+# Technical spike: rendering HTML emails with Blitz
 
-- **Date** : 2026-12-20
-- **Environnement** : Nobara Linux 43, KDE Plasma sous Wayland (`WAYLAND_DISPLAY=wayland-1`), `rustc 1.100.1`.
-- **Moteur évalué** : `DioxusLabs/blitz` (`0.3.0-beta.8`) avec `mail-parser 1.0.6` (`MIT OR Apache-2.0`).
-- **Référence** : Mozilla Firefox `161.0` en mode headless (`--headless --no-remote` avec profil jetable, `MOZ_CRASHREPORTER_DISABLE=1`) à `800px` de large.
+- **Date**: 2026-12-20
+- **Environment**: Nobara Linux 43, KDE Plasma on Wayland (`WAYLAND_DISPLAY=wayland-1`), `rustc 1.100.1`.
+- **Engine evaluated**: `DioxusLabs/blitz` (`0.3.0-beta.8`) with `mail-parser 1.0.6` (`MIT OR Apache-2.0`).
+- **Reference**: Mozilla Firefox `161.0` in headless mode (`--headless --no-remote` with a disposable profile, `MOZ_CRASHREPORTER_DISABLE=1`) at `800px` wide.
 
-## 1. Méthode et outillage
+## 1. Method and tooling
 
-Un binaire autonome `mail-view` (Rust édition `2024`, sans moteur JavaScript) a été développé hors du dépôt KAAP pour tester la chaîne complète de rendu sur des fichiers `.eml` :
+A standalone `mail-view` binary (Rust edition `2024`, with no JavaScript engine) was developed outside the KAAP repository to test the complete rendering chain on `.eml` files:
 
-1. Extraction de la partie `text/html` (ou repli vers `text/plain` échappé en HTML) via `mail-parser`.
-2. Résolution des références `cid:` des pièces MIME inline vers des `data:` URI.
-3. Blocage par défaut de toutes les requêtes réseau (`http://`, `https://`, CSS externes, polices web, pixels de suivi) via un `NetProvider` n'autorisant que `data:`, avec une option `--allow-remote` pour mesurer le rendu complet.
-4. Rendu hors écran à `800px` de large via `blitz-paint` et `anyrender_vello_cpu` (`--screenshot`), accompagné de la mesure du pic mémoire (`VmHWM` dans `/proc/self/status`), du temps de rendu et d'un contrôle de l'arbre AccessKit (`--check-a11y`).
+1. Extraction of the `text/html` part (or fallback to `text/plain` escaped as HTML) through `mail-parser`.
+2. Resolution of the `cid:` references of inline MIME parts to `data:` URIs.
+3. Default blocking of all network requests (`http://`, `https://`, external CSS, web fonts, tracking pixels) through a `NetProvider` allowing only `data:`, with a `--allow-remote` option to measure the complete rendering.
+4. Off-screen rendering at `800px` wide through `blitz-paint` and `anyrender_vello_cpu` (`--screenshot`), together with the measurement of the memory peak (`VmHWM` in `/proc/self/status`), of the rendering time and a check of the AccessKit tree (`--check-a11y`).
 
-Sur la même machine KDE Wayland, `cargo run -rp browser` (le navigateur Dioxus Native du dépôt Blitz) compile et démarre sans erreur.
+On the same KDE Wayland machine, `cargo run -rp browser` (the Dioxus Native browser of the Blitz repository) compiles and starts without error.
 
-## 2. Corpus anonymisé et grille d'évaluation
+## 2. Anonymized corpus and evaluation grid
 
-Le corpus est constitué de 12 fichiers `.eml` couvrant les familles d'emails rencontrées en production, sans données personnelles ni captures conservées dans le dépôt. Barème de notation visuelle face à Firefox headless (`800px`) :
+The corpus is made of 12 `.eml` files covering the families of emails encountered in production, with no personal data and no captures kept in the repository. Visual scoring scale against headless Firefox (`800px`):
 
-- `0` : illisible ;
-- `1` : lisible mais cassé (élément majeur inutilisable ou structure fortement dégradée) ;
-- `2` : petits écarts visuels n'empêchant pas la lecture ;
-- `3` : fidèle à la référence Firefox.
+- `0`: unreadable;
+- `1`: readable but broken (major element unusable or structure heavily degraded);
+- `2`: small visual deviations that do not prevent reading;
+- `3`: faithful to the Firefox reference.
 
-Les cas `01` à `09` proviennent d'une reconstruction sans pièces `cid:` : l'absence d'images en mode local sans `--allow-remote` correspond au comportement attendu et n'est pas comptabilisée comme défaut du moteur.
+Cases `01` to `09` come from a reconstruction without `cid:` parts: the absence of images in local mode without `--allow-remote` corresponds to the expected behavior and is not counted as an engine defect.
 
-| Identifiant | Type d'email | Note | Temps (local / distant) | RAM VmHWM (local / distant) | Constat visuel et défauts observés |
+| Identifier | Type of email | Score | Time (local / remote) | RAM VmHWM (local / remote) | Visual finding and defects observed |
 |---|---|---:|---:|---:|---|
-| `01` | Newsletter grand public multi-blocs | **3/3** | 61 ms / 224 ms | 37,7 / 52,6 MiB | Tableaux imbriqués, boutons arrondis et blocs colorés fidèles. 14 requêtes distantes bloquées en local. |
-| `02` | Email promotionnel (bouton CTA en `table-cell`) | **1/3** | 35 ms / 446 ms | 35,2 / 93,0 MiB | Le bouton CTA principal est écrasé en une fine barre horizontale de `5px` (`display: table-cell; height: 5px` appliqué comme hauteur fixe). |
-| `03` | Email promotionnel thème sombre | **3/3** | 45 ms / 308 ms | 39,1 / 75,8 MiB | Dégradés radiaux, ombres portées, grille de fond, puces numérotées et polices web chargées fidèlement en mode distant. |
-| `04` | Newsletter éditoriale multi-colonnes | **3/3** | 41 ms / 151 ms | 40,9 / 68,2 MiB | Grille 3 colonnes, images arrondies, boutons et pied de page fidèles (`2265 px` contre `2256 px` sous Firefox). |
-| `05` | Newsletter événementielle (grille 4 colonnes) | **3/3** | 74 ms / 252 ms | 48,1 / 154,3 MiB | Fidèle avec `from_html` : grille 4 colonnes alignée, preheader masqué, webfont chargée. Écart mineur : un emoji affiché en monochrome. |
-| `06` | Changelog produit SaaS | **2/3** | 52 ms / 399 ms | 45,5 / 145,7 MiB | Corps, cartes et listes à puces fidèles, mais le logo d'en-tête disparaît sous l'effet de `@supports (mix-blend-mode: difference)` et du support partiel de `mix-blend-mode`. |
-| `07` | Notification forge logicielle | **3/3** | 48 ms / 281 ms | 34,2 / 38,0 MiB | Mise en page, texte et liens identiques à Firefox. |
-| `08` | Annonce technique produit | **3/3** | 43 ms / 197 ms | 35,3 / 128,4 MiB | Bloc code et images de graphiques fidèles (`1939 px` identique), écart mineur sur un emoji rendu en monochrome. |
-| `09` | Newsletter éditoriale longue (121 tables) | **2/3** | 39 ms / 345 ms | 51,7 / 97,1 MiB | Structure et contenu fidèles, mais les icônes sociales du pied de page (`table` en `display:inline;float:left`) sont alignées à gauche au lieu d'être centrées. |
-| `10` | Fixture synthétique `multipart/related` (`cid:`) | **3/3** | 26 ms / 26 ms | 32,0 / 34,2 MiB | Logo bleu foncé en haut, bannière bleu clair et petit logo répété en signature rendus à l'identique en local comme en distant (`0` requête réseau). |
-| `11` | Email Outlook brut (conditionnels MSO, media queries, pixel) | **3/3** | 33 ms / 243 ms | 34,5 / 68,7 MiB | Fidèle (`1507 px` identique à Firefox), commentaires conditionnels Outlook ignorés proprement. En mode local, les 8 requêtes distantes (CSS, images et pixel de suivi) sont toutes bloquées. |
-| `12` | Note de crédit transactionnelle brute avec PDF joint | **1/3** | 59 ms / 794 ms | 36,6 / 43,3 MiB | Pièce jointe PDF bien détectée hors du corps, mais rendu cassé : espaceurs `<td height="58" style="max-height:1px">` écrasés à 1 px supprimant toute marge verticale des cartes, titre ne revenant pas à la ligne et chevauchant l'icône, séparateurs rendus en segments centrés au lieu de pleine largeur. |
+| `01` | Multi-block consumer newsletter | **3/3** | 61 ms / 224 ms | 37.7 / 52.6 MiB | Nested tables, rounded buttons and colored blocks faithful. 14 remote requests blocked in local mode. |
+| `02` | Promotional email (CTA button in `table-cell`) | **1/3** | 35 ms / 446 ms | 35.2 / 93.0 MiB | The main CTA button is crushed into a thin horizontal bar of `5px` (`display: table-cell; height: 5px` applied as a fixed height). |
+| `03` | Dark-theme promotional email | **3/3** | 45 ms / 308 ms | 39.1 / 75.8 MiB | Radial gradients, drop shadows, background grid, numbered bullets and web fonts loaded faithfully in remote mode. |
+| `04` | Multi-column editorial newsletter | **3/3** | 41 ms / 151 ms | 40.9 / 68.2 MiB | 3-column grid, rounded images, buttons and footer faithful (`2265 px` against `2256 px` under Firefox). |
+| `05` | Event newsletter (4-column grid) | **3/3** | 74 ms / 252 ms | 48.1 / 154.3 MiB | Faithful with `from_html`: 4-column grid aligned, preheader hidden, webfont loaded. Minor deviation: one emoji displayed in monochrome. |
+| `06` | SaaS product changelog | **2/3** | 52 ms / 399 ms | 45.5 / 145.7 MiB | Body, cards and bulleted lists faithful, but the header logo disappears under the effect of `@supports (mix-blend-mode: difference)` and of the partial support of `mix-blend-mode`. |
+| `07` | Software forge notification | **3/3** | 48 ms / 281 ms | 34.2 / 38.0 MiB | Layout, text and links identical to Firefox. |
+| `08` | Technical product announcement | **3/3** | 43 ms / 197 ms | 35.3 / 128.4 MiB | Code block and chart images faithful (`1939 px` identical), minor deviation on one emoji rendered in monochrome. |
+| `09` | Long editorial newsletter (121 tables) | **2/3** | 39 ms / 345 ms | 51.7 / 97.1 MiB | Structure and content faithful, but the social icons of the footer (`table` in `display:inline;float:left`) are aligned to the left instead of being centered. |
+| `10` | Synthetic `multipart/related` fixture (`cid:`) | **3/3** | 26 ms / 26 ms | 32.0 / 34.2 MiB | Dark blue logo at the top, light blue banner and small logo repeated in the signature rendered identically in local as in remote mode (`0` network request). |
+| `11` | Raw Outlook email (MSO conditionals, media queries, pixel) | **3/3** | 33 ms / 243 ms | 34.5 / 68.7 MiB | Faithful (`1507 px` identical to Firefox), Outlook conditional comments cleanly ignored. In local mode, the 8 remote requests (CSS, images and tracking pixel) are all blocked. |
+| `12` | Raw transactional credit note with attached PDF | **1/3** | 59 ms / 794 ms | 36.6 / 43.3 MiB | PDF attachment correctly detected outside the body, but broken rendering: `<td height="58" style="max-height:1px">` spacers crushed to 1 px removing all vertical margin of the cards, title not wrapping and overlapping the icon, separators rendered as centered segments instead of full width. |
 
-Bilan : **8 mails à 3/3**, **2 mails à 2/3**, **2 mails à 1/3**, **0 mail à 0/3**.
+Summary: **8 mails at 3/3**, **2 mails at 2/3**, **2 mails at 1/3**, **0 mail at 0/3**.
 
-## 3. Performances et empreinte binaire
+## 3. Performance and binary footprint
 
-- **Temps de rendu hors écran** (layout, `paint_scene` et rasterisation CPU) :
-  - mode local (réseau bloqué) : **26 ms à 74 ms** (médiane à **43,5 ms**) ;
-  - mode distant (`--allow-remote`, incluant le chargement HTTP des images/CSS) : **26 ms à 794 ms**.
-- **Consommation mémoire (`VmHWM` pic RSS)** :
-  - mode local : **32,0 MiB à 51,7 MiB** ;
-  - mode distant : **34,2 MiB à 164,1 MiB** (pic lors du décodage d'images haute résolution sur le cas `05`).
-- **Taille du binaire `mail-view` en release** :
-  - profil release par défaut (non strippé) : **47 Mio** ;
-  - profil release optimisé (`strip = true`, `lto = "thin"`) : **36 942 144 octets** (**36 Mo** affichés par `ls -lh`, environ **35,2 MiB**).
+- **Off-screen rendering time** (layout, `paint_scene` and CPU rasterization):
+  - local mode (network blocked): **26 ms to 74 ms** (median at **43.5 ms**);
+  - remote mode (`--allow-remote`, including the HTTP loading of images/CSS): **26 ms to 794 ms**.
+- **Memory consumption (`VmHWM` peak RSS)**:
+  - local mode: **32.0 MiB to 51.7 MiB**;
+  - remote mode: **34.2 MiB to 164.1 MiB** (peak during the decoding of high-resolution images on case `05`).
+- **Size of the `mail-view` binary in release**:
+  - default release profile (not stripped): **47 MiB**;
+  - optimized release profile (`strip = true`, `lto = "thin"`): **36,942,144 bytes** (**36 MB** displayed by `ls -lh`, about **35.2 MiB**).
 
-## 4. Pièges techniques identifiés
+## 4. Technical pitfalls identified
 
-### `HtmlDocument::from_markup` contre `HtmlDocument::from_html`
+### `HtmlDocument::from_markup` versus `HtmlDocument::from_html`
 
-La méthode `HtmlDocument::from_markup` (utilisée dans les exemples de Blitz) inspecte le début du document et bascule sur le parseur XML strict `xml5ever` dès qu'elle repère la sous-chaîne `XHTML` dans un `DOCTYPE`. De nombreux emails `text/html` déclarent encore `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"...>` sans être du XML valide. Avec `from_markup`, les cas `05`, `06` et `12` ont affiché les balises `<style>` et `<title>` comme du texte visible et cassé leurs listes et tableaux. L'appel direct à `HtmlDocument::from_html` corrige entièrement ce comportement.
+The `HtmlDocument::from_markup` method (used in the Blitz examples) inspects the beginning of the document and switches to the strict XML parser `xml5ever` as soon as it spots the `XHTML` substring in a `DOCTYPE`. Many `text/html` emails still declare `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"...>` without being valid XML. With `from_markup`, cases `05`, `06` and `12` displayed the `<style>` and `<title>` tags as visible text and broke their lists and tables. The direct call to `HtmlDocument::from_html` entirely fixes this behavior.
 
-### Émulation des tableaux par CSS Grid
+### Emulation of tables by CSS Grid
 
-Blitz s'appuie sur Taffy qui émule `display: table` via CSS Grid ([taffy#467](https://github.com/DioxusLabs/taffy/issues/467), [blitz#256](https://github.com/DioxusLabs/blitz/issues/256)). Plusieurs écarts typiques des gabarits d'emails en découlent :
+Blitz relies on Taffy which emulates `display: table` through CSS Grid ([taffy#467](https://github.com/DioxusLabs/taffy/issues/467), [blitz#256](https://github.com/DioxusLabs/blitz/issues/256)). Several deviations typical of email templates follow from it:
 
-- `max-height: 1px` sur un `<td>` possédant `height="58"` est ignoré par Firefox (car `max-height` ne s'applique pas aux cellules de tableau) mais appliqué par CSS Grid, écrasant les marges verticales (`12`) ;
-- `height` sur `display: table-cell` agit comme hauteur fixe et non minimale (`02`) ;
-- `border-collapse: collapse` suppose des bordures uniformes copiées depuis la première cellule ([blitz#386](https://github.com/DioxusLabs/blitz/issues/386)) ;
-- les bordures posées directement sur `<tr>` sont ignorées ;
-- dans une ligne séparatrice à 3 colonnes (`32px | auto | 32px`) sans cellule `width: 100%` dans le même tableau, CSS Grid comprime la colonne centrale au lieu de l'étirer (`12`).
+- `max-height: 1px` on a `<td>` having `height="58"` is ignored by Firefox (because `max-height` does not apply to table cells) but applied by CSS Grid, crushing the vertical margins (`12`);
+- `height` on `display: table-cell` acts as a fixed height and not a minimal one (`02`);
+- `border-collapse: collapse` assumes uniform borders copied from the first cell ([blitz#386](https://github.com/DioxusLabs/blitz/issues/386));
+- borders set directly on `<tr>` are ignored;
+- in a 3-column separator row (`32px | auto | 32px`) without a `width: 100%` cell in the same table, CSS Grid compresses the central column instead of stretching it (`12`).
 
-### Polices de substitution (`fontique`)
+### Substitution fonts (`fontique`)
 
-Sous Linux, `fontconfig` associe `Arial` à `Liberation Sans` (`fc-match Arial`), ce qui donne à Firefox des métriques identiques à Windows. Toutefois, l'inspection de `fontique` (`0.14.0`, `backend/fontconfig.rs`) montre que sa recherche par nom de famille s'interrompt dès que la police renvoyée par `fontconfig` porte un nom différent de celui demandé (`if family_name != name.name() { break; }`). Blitz retombe donc sur la police générique `sans-serif` (`Noto Sans`), ce qui modifie les largeurs de ligne par rapport à Firefox.
+On Linux, `fontconfig` maps `Arial` to `Liberation Sans` (`fc-match Arial`), which gives Firefox metrics identical to Windows. However, the inspection of `fontique` (`0.14.0`, `backend/fontconfig.rs`) shows that its search by family name stops as soon as the font returned by `fontconfig` has a name different from the one requested (`if family_name != name.name() { break; }`). Blitz therefore falls back to the generic `sans-serif` font (`Noto Sans`), which changes the line widths compared with Firefox.
 
-### Emojis couleur et accessibilité
+### Color emojis and accessibility
 
-- **Emojis couleur** : `vello`, `vello_cpu` et `glifo` prennent en charge les polices `COLR`/`CPAL` (comme `Noto-COLRv1.ttf` présent sur Nobara) et les bitmaps `CBDT`/`sbix`. Plusieurs emojis (`🎨`, `✅`) s'affichent bien en couleur, mais d'autres (`❤️`, `💰`, `✨`) apparaissent en glyphes monochromes lorsque `parley`/`fontique` trouve un glyphe texte correspondant dans une police de symboles placée plus haut dans la chaîne de repli. Ce comportement est suivi dans [blitz#308](https://github.com/DioxusLabs/blitz/issues/308) et [parley#492](https://github.com/linebender/parley/issues/492).
-- **Accessibilité (AccessKit)** : l'inspection de `blitz-dom/src/accessibility.rs` et les exécutions `--check-a11y` confirment que les textes (`Role::TextRun` avec `set_value`), liens, titres, listes et tableaux sont exposés à AT-SPI2 via `accesskit_xplat`. En revanche, les boîtes englobantes (`set_bounds`) ne sont pas renseignées, l'attribut `alt` non vide des images n'est pas repris dans `set_label`, et les tableaux imbriqués génèrent de nombreux `TextRun` blancs (`631` `TextRun` dont `26` non vides sur `12`). Ce chantier est suivi dans [blitz#262](https://github.com/DioxusLabs/blitz/issues/262).
+- **Color emojis**: `vello`, `vello_cpu` and `glifo` support `COLR`/`CPAL` fonts (such as `Noto-COLRv1.ttf` present on Nobara) and `CBDT`/`sbix` bitmaps. Several emojis (`🎨`, `✅`) are displayed in color correctly, but others (`❤️`, `💰`, `✨`) appear as monochrome glyphs when `parley`/`fontique` finds a matching text glyph in a symbol font placed higher in the fallback chain. This behavior is tracked in [blitz#308](https://github.com/DioxusLabs/blitz/issues/308) and [parley#492](https://github.com/linebender/parley/issues/492).
+- **Accessibility (AccessKit)**: the inspection of `blitz-dom/src/accessibility.rs` and the `--check-a11y` runs confirm that texts (`Role::TextRun` with `set_value`), links, headings, lists and tables are exposed to AT-SPI2 through `accesskit_xplat`. However, the bounding boxes (`set_bounds`) are not filled in, the non-empty `alt` attribute of images is not carried over into `set_label`, and nested tables generate many blank `TextRun` nodes (`631` `TextRun` of which `26` non-empty on `12`). This work is tracked in [blitz#262](https://github.com/DioxusLabs/blitz/issues/262).

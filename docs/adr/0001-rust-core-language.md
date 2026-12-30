@@ -1,36 +1,36 @@
-# 0001 : Rust comme langage cœur
+# 0001: Rust as the core language
 
-- **Statut** : Accepté
-- **Date** : 2026-12-20
+- **Status**: Accepted
+- **Date**: 2026-12-20
 
-## Contexte et problème
+## Context and problem
 
-KAAP doit fonctionner nativement sur desktop (Linux, Windows, macOS) puis sur mobile (Android, iOS), gérer du parsing MIME non fiable, maintenir une base locale rapide et limiter l'empreinte mémoire tout en partageant la logique métier entre plateformes.
+KAAP must run natively on desktop (Linux, Windows, macOS) and then on mobile (Android, iOS), handle untrusted MIME parsing, maintain a fast local database and limit its memory footprint while sharing the business logic across platforms.
 
-## Décision retenue
+## Decision
 
-Écrire l'intégralité du cœur applicatif, des adaptateurs de stockage/fournisseurs et des points d'entrée en **Rust**.
+Write the whole application core, the storage/provider adapters and the entry points in **Rust**.
 
-## Alternatives envisagées
+## Alternatives considered
 
 ### Go
-- **Avantages** : compilation rapide, courbe d'apprentissage douce, solide bibliothèque standard réseau et concurrence simple via goroutines.
-- **Inconvénients** : présence d'un ramasse-miettes, intégration iOS/Android et FFI GUI moins naturelle, écosystème UI desktop natif très limité par rapport à Rust.
+- **Pros**: fast compilation, gentle learning curve, solid networking standard library and simple concurrency through goroutines.
+- **Cons**: presence of a garbage collector, less natural iOS/Android integration and GUI FFI, native desktop UI ecosystem very limited compared with Rust.
 
 ### C++
-- **Avantages** : performances maximales, compatibilité directe avec de nombreux SDK système et frameworks graphiques matures (Qt).
-- **Inconvénients** : sécurité mémoire manuelle risquée pour le parsing de mails et pièces jointes non fiables, gestion des dépendances et builds multiplateformes plus lourds.
+- **Pros**: maximum performance, direct compatibility with many system SDKs and mature graphics frameworks (Qt).
+- **Cons**: manual memory safety, risky for parsing untrusted mails and attachments, heavier dependency management and cross-platform builds.
 
-### TypeScript / Electron (cœur Node/Web)
-- **Avantages** : itération UI rapide, rendu HTML natif via Chromium, vaste écosystème npm.
-- **Inconvénients** : forte consommation mémoire au repos, taille des binaires importante, impossible de partager directement le runtime avec Android/iOS sans réécriture ou couche hybride lourde.
+### TypeScript / Electron (Node/Web core)
+- **Pros**: fast UI iteration, native HTML rendering through Chromium, vast npm ecosystem.
+- **Cons**: high memory consumption at rest, large binary size, impossible to share the runtime directly with Android/iOS without a rewrite or a heavy hybrid layer.
 
-### Cœurs natifs séparés (Swift + Kotlin + Rust/C#)
-- **Avantages** : intégration parfaite à chaque OS.
-- **Inconvénients** : duplication massive de la logique de synchronisation, du stockage et des parseurs pour un projet maintenu avec des ressources limitées.
+### Separate native cores (Swift + Kotlin + Rust/C#)
+- **Pros**: perfect integration with each OS.
+- **Cons**: massive duplication of the synchronization logic, the storage and the parsers for a project maintained with limited resources.
 
-## Conséquences
+## Consequences
 
-- Sécurité mémoire garantie à la compilation sur les parseurs MIME/HTML et la gestion de concurrence.
-- Partage direct des crates `kaap-domain`, `kaap-app`, `kaap-storage-sqlite` et des adaptateurs entre desktop et mobile.
-- En contrepartie, les temps de compilation sont plus longs, la courbe d'apprentissage (async, durées de vie, FFI mobile) est plus exigeante et l'écosystème UI Rust reste plus jeune que celui du web ou de Qt.
+- Memory safety guaranteed at compile time on the MIME/HTML parsers and the concurrency handling.
+- Direct sharing of the `kaap-domain`, `kaap-app`, `kaap-storage-sqlite` crates and of the adapters between desktop and mobile.
+- In return, compile times are longer, the learning curve (async, lifetimes, mobile FFI) is more demanding and the Rust UI ecosystem remains younger than that of the web or Qt.

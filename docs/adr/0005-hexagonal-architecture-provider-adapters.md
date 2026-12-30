@@ -1,28 +1,28 @@
-# 0005 : Architecture hexagonale et adaptateurs fournisseurs séparés
+# 0005: Hexagonal architecture and separate provider adapters
 
-- **Statut** : Accepté
-- **Date** : 2026-12-20
+- **Status**: Accepted
+- **Date**: 2026-12-20
 
-## Contexte et problème
+## Context and problem
 
-KAAP doit supporter successivement IMAP/SMTP (v0.1), Gmail API (v0.2) et Microsoft Graph (v0.3) tout en partageant le même cœur entre desktop et mobile et en permettant l'ajout ultérieur d'un serveur MCP. Un couplage direct du cœur aux structures IMAP ou REST rendrait chaque nouveau fournisseur fragile et coûteux.
+KAAP must successively support IMAP/SMTP (v0.1), Gmail API (v0.2) and Microsoft Graph (v0.3) while sharing the same core between desktop and mobile and allowing an MCP server to be added later. Coupling the core directly to IMAP or REST structures would make each new provider fragile and costly.
 
-## Décision retenue
+## Decision
 
-Structurer KAAP en **architecture hexagonale** (Ports et Adaptateurs) : un domaine pur (`kaap-domain`), une couche applicative définissant des traits (`kaap-app`) et un crate adaptateur indépendant par fournisseur et par technologie d'infrastructure.
+Structure KAAP as a **hexagonal architecture** (Ports and Adapters): a pure domain (`kaap-domain`), an application layer defining traits (`kaap-app`) and one independent adapter crate per provider and per infrastructure technology.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Architecture en couches classiques centrée sur IMAP
-- **Avantages** : démarrage plus rapide pour la v0.1, moins d'indirections et de conversions de types au départ.
-- **Inconvénients** : les concepts spécifiques d'IMAP (`UID`, dossiers hiérarchiques rigides, flags MIME) contaminent la base locale et l'UI, obligeant à refactorer massivement lors de l'arrivée de Gmail (libellés, `historyId`) et de Microsoft Graph (`deltaLink`).
+### Classic layered architecture centered on IMAP
+- **Pros**: faster start for v0.1, fewer indirections and type conversions at the beginning.
+- **Cons**: IMAP-specific concepts (`UID`, rigid hierarchical folders, MIME flags) contaminate the local database and the UI, forcing a massive refactor when Gmail (labels, `historyId`) and Microsoft Graph (`deltaLink`) arrive.
 
-### Monolithe modulaire sans frontière de crates stricte
-- **Avantages** : moins de `Cargo.toml` et de boilerplate de traits.
-- **Inconvénients** : frontières architecturales faciles à contourner au fil des correctifs, tests du domaine couplés aux dépendances réseau ou SQLite, temps de compilation incrémentale moins bien isolés.
+### Modular monolith without a strict crate boundary
+- **Pros**: fewer `Cargo.toml` files and less trait boilerplate.
+- **Cons**: architectural boundaries easy to bypass as fixes accumulate, domain tests coupled to network or SQLite dependencies, incremental compile times less well isolated.
 
-## Conséquences
+## Consequences
 
-- Les tests unitaires du domaine et des cas d'usage s'exécutent vite, sans réseau ni base SQLite réelle.
-- Chaque adaptateur fournisseur porte sa propre logique de traduction vers le modèle normalisé KAAP et ses dépendances HTTP/protocole.
-- En contrepartie, l'équipe accepte une phase initiale de modélisation plus exigeante et un coût de mapping entre types du domaine et types externes.
+- Unit tests of the domain and of the use cases run fast, with no network and no real SQLite database.
+- Each provider adapter carries its own translation logic to the normalized KAAP model and its HTTP/protocol dependencies.
+- In return, the team accepts a more demanding initial modeling phase and a mapping cost between domain types and external types.

@@ -1,66 +1,66 @@
-# 0008 : Pipeline de rendu des emails HTML (`kaap-render`)
+# 0008: HTML email rendering pipeline (`kaap-render`)
 
-- **Statut** : Accepté
-- **Date** : 2026-12-20
+- **Status**: Accepted
+- **Date**: 2026-12-20
 
-## Contexte et problème
+## Context and problem
 
-Les emails HTML reçus sont des documents non fiables, souvent générés avec des gabarits legacy (tableaux imbriqués, `DOCTYPE XHTML` non conformes, attributs `mso-*`, pixels de suivi, polices web distantes). Le spike Blitz ([rapport du spike](../spikes/2026-12-blitz-mail-rendering.md)) a mis en évidence plusieurs pièges concrets (sniffing XML par `from_markup`, espaceurs écrasés, boutons `table-cell`, séparateurs, substitution des polices Windows vers Linux) qui nécessitent un pipeline strict et isolé dans le crate `kaap-render`.
+Received HTML emails are untrusted documents, often generated with legacy templates (nested tables, non-compliant `DOCTYPE XHTML`, `mso-*` attributes, tracking pixels, remote web fonts). The Blitz spike ([spike report](../spikes/2026-12-blitz-mail-rendering.md)) highlighted several concrete pitfalls (XML sniffing by `from_markup`, crushed spacers, `table-cell` buttons, separators, substitution of Windows fonts to Linux) that require a strict pipeline isolated in the `kaap-render` crate.
 
-## Décision retenue
+## Decision
 
-Tout email passe par le pipeline séquentiel suivant dans `kaap-render`, sans dépendance directe à l'interface `kaap-ui` :
+Every email goes through the following sequential pipeline in `kaap-render`, with no direct dependency on the `kaap-ui` interface:
 
-1. **Extraction MIME (`mail-parser`)** : récupération de la partie `text/html`, ou conversion sûre de `text/plain` en HTML minimal.
-2. **Résolution `cid:`** : remplacement des références `cid:` des pièces inline par des `data:` URI.
-3. **Assainissement HTML et CSS** : suppression de tout contenu actif et de toute référence réseau dangereuse.
-4. **Normalisation Blitz** : réécriture ciblée des motifs CSS/HTML qui cassent sous Blitz.
-5. **Construction DOM** : appel exclusif à `HtmlDocument::from_html` (jamais `HtmlDocument::from_markup`, qui classe à tort les `DOCTYPE XHTML 1.0` en XML via `xml5ever`).
+1. **MIME extraction (`mail-parser`)**: retrieval of the `text/html` part, or safe conversion of `text/plain` into minimal HTML.
+2. **`cid:` resolution**: replacement of the `cid:` references of inline parts by `data:` URIs.
+3. **HTML and CSS sanitization**: removal of any active content and of any dangerous network reference.
+4. **Blitz normalization**: targeted rewriting of the CSS/HTML patterns that break under Blitz.
+5. **DOM construction**: exclusive call to `HtmlDocument::from_html` (never `HtmlDocument::from_markup`, which wrongly classifies `DOCTYPE XHTML 1.0` documents as XML through `xml5ever`).
 
-### Assainissement (`ammonia` + `cssparser`)
+### Sanitization (`ammonia` + `cssparser`)
 
-- Aucun JavaScript (`<script>`, gestionnaires `on*`, URL `javascript:`/`data:text/html`) et aucun formulaire actif (`<form>`, `<input>` soumis à l'extérieur, `<iframe>`, `<object>`, `<embed>`).
-- **Choix technique pour `<style>` et `style="..."`** : la crate `ammonia` (`4.2.6`, `MIT OR Apache-2.0`) sait conserver l'attribut `style` et filtrer ses propriétés CSS par liste blanche via `filter_style_properties`. En revanche, `ammonia` place par défaut `"style"` dans `clean_content_tags` et ne fournit aucun assainisseur pour le contenu CSS d'une balise `<style>`.
-- **Solution retenue** : utiliser `ammonia` pour le nettoyage structurel DOM et les attributs `style="..."` (avec `filter_style_properties`), couplé à une extraction et un filtrage dédié du contenu des balises `<style>` via **`cssparser`** (déjà présent dans le graphe de dépendances de Stylo, licence `MPL-2.0`) qui supprime `@import`, neutralise toute `url(...)` hors `data:image/` quand le réseau est bloqué et supprime `mix-blend-mode` / `@supports (mix-blend-mode: ...)`.
+- No JavaScript (`<script>`, `on*` handlers, `javascript:`/`data:text/html` URLs) and no active form (`<form>`, `<input>` submitted to the outside, `<iframe>`, `<object>`, `<embed>`).
+- **Technical choice for `<style>` and `style="..."`**: the `ammonia` crate (`4.2.6`, `MIT OR Apache-2.0`) can keep the `style` attribute and filter its CSS properties by allow list through `filter_style_properties`. However, `ammonia` puts `"style"` in `clean_content_tags` by default and provides no sanitizer for the CSS content of a `<style>` tag.
+- **Chosen solution**: use `ammonia` for the structural DOM cleaning and the `style="..."` attributes (with `filter_style_properties`), coupled with a dedicated extraction and filtering of the content of `<style>` tags through **`cssparser`** (already present in the Stylo dependency graph, `MPL-2.0` license) which removes `@import`, neutralizes any `url(...)` outside `data:image/` when the network is blocked and removes `mix-blend-mode` / `@supports (mix-blend-mode: ...)`.
 
-### Contrôle réseau, images bloquées et liens
+### Network control, blocked images and links
 
-- **Réseau bloqué par défaut** : un `NetProvider` local (`LocalOnlyNetProvider`) n'autorise que le schéma `data:` et rejette immédiatement toute requête `http://`, `https://` ou `file://` (images distantes, feuilles de style externes, polices web, pixels de suivi). L'utilisateur peut autoriser le chargement distant ponctuellement par message ou de façon mémorisée par expéditeur.
-- **Images bloquées** : chaque `<img>` bloquée conserve ses dimensions déclarées (`width`/`height` ou ratio réservé) et affiche un cadre neutre contenant son texte `alt`. Un bandeau au-dessus du message indique le nombre d'éléments distants bloqués avec une action explicite « Afficher ».
-- **Liens** : aucun lien n'est préchargé ni suivi dans l'application ; le clic affiche l'URL cible réelle (avec détection des liens trompeurs ou homographes) avant ouverture dans le navigateur système.
+- **Network blocked by default**: a local `NetProvider` (`LocalOnlyNetProvider`) only allows the `data:` scheme and immediately rejects any `http://`, `https://` or `file://` request (remote images, external stylesheets, web fonts, tracking pixels). The user can allow remote loading on a one-off basis per message or in a remembered way per sender.
+- **Blocked images**: each blocked `<img>` keeps its declared dimensions (`width`/`height` or reserved ratio) and displays a neutral frame containing its `alt` text. A banner above the message indicates the number of blocked remote elements with an explicit "Show" action.
+- **Links**: no link is preloaded or followed in the application; the click displays the real target URL (with detection of misleading or homograph links) before opening in the system browser.
 
-### Polices de repli embarquées (`Arimo`, `Tinos`, `Cousine`)
+### Embedded fallback fonts (`Arimo`, `Tinos`, `Cousine`)
 
-`fontique` (`0.14.0` / `0.6.x`) interrompt sa résolution de police `fontconfig` dès que le nom substitué diffère du nom demandé, ce qui remplace `Arial`/`Helvetica` par `Noto Sans` et décale les retours à la ligne face à Firefox. Les polices web étant bloquées par défaut, `kaap-render` embarque les polices **Arimo**, **Tinos** et **Cousine** (licence **`Apache-2.0`**) dans `assets/fonts/` et les enregistre directement auprès du `FontContext` (`parley` / `fontique`) de Blitz **sans passer par `fontconfig`**, complétées par une feuille de style utilisateur (`UserAgentStylesheet`) :
+`fontique` (`0.14.0` / `0.6.x`) interrupts its `fontconfig` font resolution as soon as the substituted name differs from the requested name, which replaces `Arial`/`Helvetica` with `Noto Sans` and shifts line breaks compared with Firefox. Web fonts being blocked by default, `kaap-render` embeds the **Arimo**, **Tinos** and **Cousine** fonts (**`Apache-2.0`** license) in `assets/fonts/` and registers them directly with the Blitz `FontContext` (`parley` / `fontique`) **without going through `fontconfig`**, complemented by a user stylesheet (`UserAgentStylesheet`):
 
 - `Arial`, `Helvetica` -> `Arimo`
 - `Times`, `Times New Roman`, `Georgia` -> `Tinos`
 - `Courier`, `Courier New` -> `Cousine`
 
-### Règles du normaliseur (par priorité) et cas de non-régression
+### Normalizer rules (by priority) and non-regression cases
 
-Chaque règle est couverte par un test unitaire de non-régression sur un fragment HTML minimal anonymisé :
+Each rule is covered by a non-regression unit test on a minimal anonymized HTML fragment:
 
-1. **Espaceurs (`td` avec `height` + `max-height`, gabarit transactionnel type Stripe)** : priorité maximale (impact direct sur factures et reçus). Lorsque un `<td>` possède un attribut ou une propriété `height` > `1px` et `max-height: 1px` (ou inférieur à `height`), le normaliseur supprime `max-height` pour éviter l'écrasement à `1px` sous CSS Grid.
-   - *Test minimal* : `<table width="600"><tr><td height="32" style="height:32px;max-height:1px;font-size:1px;line-height:1px;">&nbsp;</td></tr></table>`.
-2. **Boutons (`display: table-cell` avec `height` fixe, gabarit CTA)** : sur tout élément `display: table-cell` contenant du texte ou des enfants visibles et ayant un `height` inférieur à la hauteur de ligne ou au contenu, le normaliseur convertit `height` en `min-height`.
-   - *Test minimal* : `<a style="display:table-cell;height:5px;padding:16px 40px;line-height:22px;">Action</a>`.
-3. **Séparateurs et filets** : diagnostic isolé de 5 cas minimaux face à Blitz :
-   - *Bordure `rgba(...)` sur `<td>`* : rendue correctement par Blitz ; aucune réécriture requise.
-   - *Bordure sur `<tr>` (`border-bottom`/`border-top` avec `border-collapse: collapse`)* : ignorée par Blitz ; **corrigée dans le normaliseur** (propagation des bordures de `<tr>` aux `<td>` enfants) **et à remonter comme bug Blitz**.
-   - *`border-collapse: collapse` avec bordures mixtes sur `<td>`* : **bug Blitz confirmé** ([blitz#386](https://github.com/DioxusLabs/blitz/issues/386), [taffy#467](https://github.com/DioxusLabs/taffy/issues/467)), qui applique les bordures de la première cellule à toute la table ; contournement partiel dans le normaliseur (`border-collapse: separate; border-spacing: 0` lorsque les bordures diffèrent) et suivi amont.
-   - *`table width="100%"` dans une cellule et séparateur 3 colonnes (`32px | auto | 32px`)* : si aucune ligne du même tableau ne fixe la colonne centrale à `100%`, CSS Grid comprime le filet au centre ; **corrigé dans le normaliseur** (ajout de `width: 100%` sur la cellule centrale d'une ligne séparatrice) **et lié à `taffy#467`**.
-   - *`<td>` `border-top` sans `border-collapse`* : rendu correctement par Blitz ; aucune réécriture requise.
-4. **`mix-blend-mode`** : suppression de `mix-blend-mode` et neutralisation des règles `@supports (mix-blend-mode: ...)` pour préserver la visibilité des logos de repli.
+1. **Spacers (`td` with `height` + `max-height`, Stripe-like transactional template)**: maximum priority (direct impact on invoices and receipts). When a `<td>` has a `height` attribute or property > `1px` and `max-height: 1px` (or lower than `height`), the normalizer removes `max-height` to avoid the crushing to `1px` under CSS Grid.
+   - *Minimal test*: `<table width="600"><tr><td height="32" style="height:32px;max-height:1px;font-size:1px;line-height:1px;">&nbsp;</td></tr></table>`.
+2. **Buttons (`display: table-cell` with fixed `height`, CTA template)**: on any `display: table-cell` element containing text or visible children and having a `height` lower than the line height or the content, the normalizer converts `height` into `min-height`.
+   - *Minimal test*: `<a style="display:table-cell;height:5px;padding:16px 40px;line-height:22px;">Action</a>`.
+3. **Separators and rules**: isolated diagnosis of 5 minimal cases against Blitz:
+   - *`rgba(...)` border on `<td>`*: rendered correctly by Blitz; no rewrite required.
+   - *Border on `<tr>` (`border-bottom`/`border-top` with `border-collapse: collapse`)*: ignored by Blitz; **fixed in the normalizer** (propagation of the `<tr>` borders to the child `<td>` elements) **and to be reported as a Blitz bug**.
+   - *`border-collapse: collapse` with mixed borders on `<td>`*: **confirmed Blitz bug** ([blitz#386](https://github.com/DioxusLabs/blitz/issues/386), [taffy#467](https://github.com/DioxusLabs/taffy/issues/467)), which applies the borders of the first cell to the whole table; partial workaround in the normalizer (`border-collapse: separate; border-spacing: 0` when the borders differ) and upstream follow-up.
+   - *`table width="100%"` in a cell and 3-column separator (`32px | auto | 32px`)*: if no row of the same table sets the central column to `100%`, CSS Grid compresses the rule in the center; **fixed in the normalizer** (addition of `width: 100%` on the central cell of a separator row) **and linked to `taffy#467`**.
+   - *`<td>` `border-top` without `border-collapse`*: rendered correctly by Blitz; no rewrite required.
+4. **`mix-blend-mode`**: removal of `mix-blend-mode` and neutralization of the `@supports (mix-blend-mode: ...)` rules to preserve the visibility of fallback logos.
 
-## Alternatives envisagées
+## Alternatives considered
 
-### Passer le HTML brut directement à `HtmlDocument::from_html`
-- **Avantages** : aucune maintenance d'un normaliseur ni d'un filtre CSS.
-- **Inconvénients** : expose aux régressions visuelles identifiées (factures aux cartes collées, CTA écrasé, logos disparus) et laisse passer des balises `<style>` ou attributs non assainis.
+### Pass the raw HTML directly to `HtmlDocument::from_html`
+- **Pros**: no maintenance of a normalizer or of a CSS filter.
+- **Cons**: exposes to the identified visual regressions (invoices with cards stuck together, crushed CTA, vanished logos) and lets through unsanitized `<style>` tags or attributes.
 
-## Conséquences
+## Consequences
 
-- Les règles d'assainissement et de normalisation vivent exclusivement dans `kaap-render`, testables unitairement sans interface graphique.
-- Le rendu des polices de repli devient indépendant de `fontconfig` sous Linux tout en respectant une licence `Apache-2.0`.
-- Toute montée de version de Blitz s'accompagne d'une vérification visuelle sur le corpus de test pour retirer les règles du normaliseur devenues inutiles dès que Taffy/Blitz corrigent les bugs amont.
+- The sanitization and normalization rules live exclusively in `kaap-render`, unit-testable without a graphical interface.
+- The rendering of fallback fonts becomes independent of `fontconfig` on Linux while respecting an `Apache-2.0` license.
+- Any Blitz version upgrade comes with a visual check on the test corpus to remove the normalizer rules that have become useless as soon as Taffy/Blitz fix the upstream bugs.

@@ -2022,6 +2022,8 @@ mod tests {
     async fn search_index_matches_sender_and_subject_prefixes()
     -> Result<(), Box<dyn std::error::Error>> {
         let (store, db_path, account_id, folder_id) = seeded_store("search").await?;
+        // French on purpose: the index must find "décembre" from "DECEMBRE",
+        // typed without its accent.
         let invoice = summary_for(account_id, folder_id, 1, "Camille", "Facture de décembre")?;
         let build = summary_for(account_id, folder_id, 2, "Forge", "Build report")?;
         store.upsert_message_summary(&invoice).await?;
